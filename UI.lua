@@ -43,6 +43,23 @@ local STATUS = {
 }
 
 --------------------------------------------------------------------------------
+-- The display host
+--
+-- Every RaidReady window and the readiness bar are children of this one frame,
+-- which covers UIParent exactly. "Hide while flying / in a vehicle / in a pet
+-- battle" hides THIS, and nothing else: each window keeps its own shown flag, so
+-- showing the host again restores exactly what was up - a closed window stays
+-- closed, and one a check opened meanwhile appears on landing. None of the many
+-- Show/Hide paths below needs to know the feature exists.
+--
+-- Nothing on it is protected, so this is allowed in combat (a vehicle fight).
+-- The settings window is deliberately NOT on it.
+--------------------------------------------------------------------------------
+local displayHost = CreateFrame("Frame", nil, UIParent)
+displayHost:SetAllPoints(UIParent)
+RAA.displayHost = displayHost
+
+--------------------------------------------------------------------------------
 -- Flat-styling helpers
 --------------------------------------------------------------------------------
 -- SetPropagateKeyboardInput is protected during combat, and a blocked call is not a
@@ -629,7 +646,7 @@ end
 local function BuildUI()
     if RAA.frame then return RAA.frame end
 
-    local f = CreateFrame("Frame", "RaidReadyFrame", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyFrame", displayHost, "BackdropTemplate")
     f:SetSize(440, 604)
     f:SetPoint("CENTER")
     f:SetMovable(true)
@@ -926,7 +943,7 @@ end
 local function BuildRaiderView()
     if RAA.raiderFrame then return RAA.raiderFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyRaiderFrame", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyRaiderFrame", displayHost, "BackdropTemplate")
     f:SetSize(340, 274)
     f:SetPoint("CENTER", 0, 140)
     f:SetMovable(true)
@@ -1054,6 +1071,7 @@ end
 -- Toggle the raider box on demand (e.g. a member typing /nrr). Uses the most
 -- recent check we received; shows an empty state if none has happened yet.
 function RAA:ToggleRaiderView()
+    if self:RevealForUser() then return end
     local f = BuildRaiderView()
     if f:IsShown() or (self.raiderConsumeFrame and self.raiderConsumeFrame:IsShown())
        or (self.infoFrame and self.infoFrame:IsShown()) then
@@ -1122,7 +1140,7 @@ end
 local function BuildConsumeUI()
     if RAA.consumeFrame then return RAA.consumeFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyConsumeFrame", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyConsumeFrame", displayHost, "BackdropTemplate")
     f:SetSize(440, 604)
     f:SetPoint("CENTER")
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -1269,7 +1287,7 @@ end
 local function BuildRaiderConsume()
     if RAA.raiderConsumeFrame then return RAA.raiderConsumeFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyRaiderConsumeFrame", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyRaiderConsumeFrame", displayHost, "BackdropTemplate")
     f:SetSize(340, 300)
     f:SetPoint("CENTER", 0, 140)
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -1498,7 +1516,7 @@ end
 local function BuildInfoUI()
     if RAA.infoFrame then return RAA.infoFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyInfoFrame", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyInfoFrame", displayHost, "BackdropTemplate")
     f:SetSize(440, 600)
     f:SetPoint("CENTER")
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -1861,7 +1879,7 @@ end
 local function BuildScoreBar()
     if RAA.scoreBar then return RAA.scoreBar end
 
-    local f = CreateFrame("Button", "RaidReadyScoreBar", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Button", "RaidReadyScoreBar", displayHost, "BackdropTemplate")
     f:SetSize(180, 26)
     local p = (RAA.db and RAA.db.barPos) or {}
     f:SetPoint(p.point or "CENTER", UIParent, p.point or "CENTER", p.x or 0, p.y or -220)
@@ -1976,6 +1994,45 @@ function RAA:SetScoreBarShown(shown)
     end
 end
 
+--------------------------------------------------------------------------------
+-- Hide while flying / in a vehicle / in a pet battle (nugsHide.lua)
+--------------------------------------------------------------------------------
+-- Opened by hand (/nrr, the minimap button, the suite) while a reason held. Asking
+-- for a window wins over the switch until that reason ends or another starts.
+local openedWhileHidden = false
+
+function RAA:ApplyHide()
+    local reason = not openedWhileHidden and self.HideReason(self.db and self.db.hideWhen)
+    displayHost:SetShown(not reason)
+end
+
+-- A reason began or ended, or a switch changed.
+function RAA:OnHideChanged()
+    openedWhileHidden = false
+    self:ApplyHide()
+end
+
+-- Called first by the toggles. With the display hidden by a switch, a window that
+-- is already open is only being held back: showing it IS the open, so the toggle
+-- must not then close it. Returns true when that is what happened.
+function RAA:RevealForUser()
+    if displayHost:IsShown() then return false end
+    openedWhileHidden = true
+    displayHost:Show()
+    local wins = { self.frame, self.consumeFrame, self.infoFrame, self.raiderFrame, self.raiderConsumeFrame }
+    for i = 1, #wins do
+        if wins[i] and wins[i]:IsShown() then return true end
+    end
+    return false
+end
+
+function RAA:SetHideWhen(key, on)
+    if not (self.db and self.db.hideWhen) then return end
+    self.db.hideWhen[key] = on and true or false
+    if self.RecheckHide then self.RecheckHide() end
+    self:OnHideChanged()
+end
+
 -- Recompute readiness once and push it to whatever's visible (panel + bar share
 -- the one snapshot so the tooltip scan only runs once).
 function RAA:RefreshReadiness()
@@ -2027,7 +2084,7 @@ end
 local function BuildRCWarning()
     if RAA.rcFrame then return RAA.rcFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyWarningFrame", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyWarningFrame", displayHost, "BackdropTemplate")
     f:SetSize(320, 190)
     f:SetPoint("CENTER", 0, 160)
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("DIALOG")
@@ -2115,7 +2172,7 @@ end
 local function BuildReadinessRoster()
     if RAA.readinessFrame then return RAA.readinessFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyReadinessFrame", UIParent, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyReadinessFrame", displayHost, "BackdropTemplate")
     f:SetSize(280, 340)
     f:SetPoint("CENTER")
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -2257,7 +2314,7 @@ local function BuildSettings()
     if RAA.settingsFrame then return RAA.settingsFrame end
 
     local f = CreateFrame("Frame", "RaidReadySettingsFrame", UIParent, "BackdropTemplate")
-    f:SetSize(360, 448)
+    f:SetSize(360, 542)
     f:SetPoint("CENTER")
     f:SetMovable(true); f:EnableMouse(true); f:SetClampedToScreen(true)
     f:SetFrameStrata("DIALOG")
@@ -2395,21 +2452,45 @@ local function BuildSettings()
     end
     f.goldCheck = goldCheck
 
+    -- Hide section: the family's switches from nugsHide.lua. They hide every
+    -- RaidReady window and the readiness bar (the display host), never this one.
+    local secHide = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    secHide:SetPoint("TOPLEFT", 16, -368)
+    secHide:SetText("|cff9fd7ffHide the windows and bar|r")
+
+    f.hideChecks = {}
+    for i, opt in ipairs(RAA.HIDE_OPTIONS) do
+        local cb = CreateFlatCheck(f, opt.label)
+        cb:SetPoint("TOPLEFT", 20, -390 - (i - 1) * 22)
+        cb.onToggle = function(checked) RAA:SetHideWhen(opt.key, checked) end
+        if opt.tip then
+            -- HookScript: CreateFlatCheck owns OnEnter/OnLeave for its hover border.
+            cb:HookScript("OnEnter", function(s)
+                GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
+                GameTooltip:AddLine(opt.label)
+                GameTooltip:AddLine(opt.tip, 1, 1, 1, true)
+                GameTooltip:Show()
+            end)
+            cb:HookScript("OnLeave", function() GameTooltip:Hide() end)
+        end
+        f.hideChecks[opt.key] = cb
+    end
+
     -- divider
     local div = f:CreateTexture(nil, "ARTWORK")
     div:SetTexture(WHITE); div:SetVertexColor(1, 1, 1, 0.08)
-    div:SetPoint("TOPLEFT", 14, -368); div:SetPoint("TOPRIGHT", -14, -368); div:SetHeight(1)
+    div:SetPoint("TOPLEFT", 14, -462); div:SetPoint("TOPRIGHT", -14, -462); div:SetHeight(1)
 
     -- footer / branding
     local ver = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    ver:SetPoint("TOPLEFT", 16, -384)
+    ver:SetPoint("TOPLEFT", 16, -478)
     ver:SetText("nugsRaidReady  |cff9fd7ffv" .. (RAA.version or "?") .. "|r")
 
     local dev = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    dev:SetPoint("TOPLEFT", 16, -404); dev:SetText("Developed by nugs")
+    dev:SetPoint("TOPLEFT", 16, -498); dev:SetText("Developed by nugs")
 
     local cr = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    cr:SetPoint("TOPLEFT", 16, -420)
+    cr:SetPoint("TOPLEFT", 16, -514)
     cr:SetText("|cff777777(c) 2026 nugs. All Rights Reserved.|r")
 
     -- Shown only when nugsSuite is absent. _G.nugsSuite is the suite's own handle,
@@ -2420,11 +2501,11 @@ local function BuildSettings()
     -- well on its own and the suite is only worth having once you run more than one.
     if not _G.nugsSuite then
         local suite = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        suite:SetPoint("TOPLEFT", 16, -440)
+        suite:SetPoint("TOPLEFT", 16, -534)
         suite:SetText("Part of the |cff8cd2ffnugs suite|r")
         -- The panel is laid out in absolute offsets from the top with no bottom
         -- bar, so it has to grow to make room rather than tuck this in underneath.
-        f:SetHeight(468)
+        f:SetHeight(562)
     end
 
     f:Hide()
@@ -2442,6 +2523,9 @@ function RAA:ToggleSettings()
     f.rcPopup:SetChecked(RAA.db and RAA.db.rcPopup)
     f.rcWhisper:SetChecked(RAA.db and RAA.db.rcWhisper)
     f.goldCheck:SetChecked(RAA.db and RAA.db.scoreGold)
+    for key, cb in pairs(f.hideChecks) do
+        cb:SetChecked(RAA.db and RAA.db.hideWhen and RAA.db.hideWhen[key])
+    end
     local scale = (RAA.db and RAA.db.uiScale) or 1
     f.scaleSlider:SetValue(scale)
     _G["RaidReadyScaleSliderText"]:SetText(string.format("%d%%", math.floor(scale * 100 + 0.5)))
@@ -2493,6 +2577,7 @@ function RAA:ShowUI()
 end
 
 function RAA:ToggleUI()
+    if self:RevealForUser() then return end
     BuildUI()
     if self.frame:IsShown() or (self.consumeFrame and self.consumeFrame:IsShown())
        or (self.infoFrame and self.infoFrame:IsShown()) then

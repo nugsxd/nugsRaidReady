@@ -3,7 +3,7 @@
 ## Category: nugsAddons
 ## Notes: Raid addon, consumable and character readiness checks.|nCreated by nugs.
 ## Author: nugs
-## Version: 0.35.2
+## Version: 0.35.3
 ## IconTexture: Interface\AddOns\nugsRaidReady\icon
 ## X-Author: nugs
 ## X-Copyright: Copyright (c) 2026 nugs. All Rights Reserved.
@@ -16,6 +16,7 @@
 
 nugsProfile.lua
 nugsMove.lua
+nugsHide.lua
 Core.lua
 Comm.lua
 Consumables.lua

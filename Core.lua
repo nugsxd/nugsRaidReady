@@ -798,6 +798,9 @@ local SUITE_DEFAULTS = {
     rcPopup            = true,
     rcWhisper          = false,
     preferred          = { dungeon = {}, raid = {} },
+    -- Hide the windows and the readiness bar while flying, in a vehicle or in a pet
+    -- battle (nugsHide.lua, which loads before this file). Off is stored as false.
+    hideWhen           = RAA.HIDE_DEFAULTS,
 }
 
 local function RegisterWithSuite()
@@ -854,6 +857,8 @@ boot:SetScript("OnEvent", function(_, event, arg1)
             onApply  = function()
                 if RAA.RefreshOptions then RAA:RefreshOptions() end
                 if RAA.SetScoreBarShown then RAA:SetScoreBarShown(RAA.db.barShown) end
+                -- A copied profile may carry different switches.
+                if RAA.RecheckHide then RAA.RecheckHide() end
             end,
         })
         RegisterWithSuite()
@@ -865,6 +870,9 @@ boot:SetScript("OnEvent", function(_, event, arg1)
         if RAA.InitMinimap then RAA:InitMinimap() end
         if RAA.SetScoreBarShown then RAA:SetScoreBarShown(RAA.db.barShown) end
         if RAA.InitReadinessEvents then RAA:InitReadinessEvents() end
+        -- RAA.db is read each time: Profile:Apply replaces its contents, hideWhen included.
+        RAA.WatchHide(function() return RAA.db and RAA.db.hideWhen end,
+                      function() RAA:OnHideChanged() end)
         if not RAA.db.introDone and RAA.ShowGoldOptIn then
             C_Timer.After(1, function() RAA:ShowGoldOptIn() end)
         end

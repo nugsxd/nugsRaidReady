@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.35.3
+
+- **The RaidReady windows and the readiness bar hide while you're flying, in a vehicle
+  or in a pet battle,** and come back when that ends, exactly as they were: a window
+  you had closed stays closed, and one a raid check opened while you were in the air
+  shows up when you land.
+- `/nrr` or the minimap button while flying still opens the window. Asking for it wins
+  until you land.
+- Three switches for it in `/nrr settings`, under "Hide the windows and bar". All on to
+  start with. The settings window itself never hides.
+
 ## 0.35.2
 
 - **Updated for patch 12.1.7.** No behaviour changes — this marks the addon as current
