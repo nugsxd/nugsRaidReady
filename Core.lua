@@ -234,9 +234,16 @@ local SLOT_NAMES = {
     [16] = "Main Hand", [17] = "Off Hand",
 }
 
--- Slots expected to carry an enchant. Midnight (12.0) has no wrist or cloak
--- enchants, so those are intentionally absent.
+-- The enchant slots, tier sets, consumables and weapon and trinket upgrades below are
+-- all current retail's. On WoW Forever they would only ever count against you, so they
+-- are left out there rather than scored as failures.
+local IS_RETAIL = ((select(4, GetBuildInfo())) or 0) >= 100000
+
+-- Slots expected to carry an enchant. Midnight (12.0) brought helm and shoulder
+-- enchants back and has no wrist or cloak ones.
 local ENCHANTABLE = {
+    [1] = true,   -- Head
+    [3] = true,   -- Shoulder
     [5] = true,   -- Chest
     [7] = true,   -- Legs
     [8] = true,   -- Feet
@@ -287,9 +294,8 @@ local function emptySocketsInSlot(slot)
 end
 
 local function itemEquipLoc(link)
-    local get = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
-    if not (get and link) then return nil end
-    return select(9, get(link))
+    if not link then return nil end
+    return (select(9, C_Item.GetItemInfo(link)))
 end
 
 -- Tier ("class set") pieces come from these five slots. Set membership is the
@@ -298,8 +304,7 @@ end
 local TIER_SLOTS = { 1, 3, 5, 7, 10 }   -- head, shoulder, chest, legs, hands
 
 function RAA:GetTierCount()
-    local get = (C_Item and C_Item.GetItemInfo) or _G.GetItemInfo
-    if not get then return 0, false end
+    local get = C_Item.GetItemInfo
     local counts, best, complete = {}, 0, true
     for _, slot in ipairs(TIER_SLOTS) do
         local link = GetInventoryItemLink("player", slot)
@@ -324,9 +329,10 @@ function RAA:GetGearIssues()
         if slot ~= 4 then                       -- skip shirt
             local link = GetInventoryItemLink("player", slot)
             if link then
-                if ENCHANTABLE[slot] then
-                    -- Off-hand held items (tomes, orbs) can't take an enchant.
-                    local skip = (slot == 17) and (itemEquipLoc(link) == "INVTYPE_HOLDABLE")
+                if IS_RETAIL and ENCHANTABLE[slot] then
+                    -- Off-hand items that are not weapons can't take one.
+                    local loc = (slot == 17) and itemEquipLoc(link)
+                    local skip = loc == "INVTYPE_HOLDABLE" or loc == "INVTYPE_SHIELD"
                     if not skip then enchantable = enchantable + 1 end
                     if not skip and (slotEnchantID(slot) or 0) == 0 then
                         missingEnchants[#missingEnchants + 1] = SLOT_NAMES[slot] or ("Slot " .. slot)
@@ -349,6 +355,13 @@ end
 -- Character info (for the Character tab). Every lookup is guarded so a changed
 -- API degrades to "?" rather than throwing.
 --------------------------------------------------------------------------------
+-- Namespaced first: WoW Forever has removed the deprecated globals, and without this
+-- every raider's spec reported as "None" rather than as an error.
+local SpecIndex = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization)
+                  or _G.GetSpecialization
+local SpecInfo  = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo)
+                  or _G.GetSpecializationInfo
+
 function RAA:GetCharacterInfo()
     local info = {}
 
@@ -364,14 +377,6 @@ function RAA:GetCharacterInfo()
     end
 
     -- Specialization.
-    --
-    -- Namespaced first: WoW Forever has removed the deprecated globals, and without
-    -- this every raider's spec reported as "None" rather than as an error.
-    local SpecIndex = (C_SpecializationInfo and C_SpecializationInfo.GetSpecialization)
-                      or _G.GetSpecialization
-    local SpecInfo  = (C_SpecializationInfo and C_SpecializationInfo.GetSpecializationInfo)
-                      or _G.GetSpecializationInfo
-
     local specIndex = SpecIndex and SpecIndex()
     local specID, specName
     if specIndex and SpecInfo then
@@ -454,7 +459,10 @@ function RAA:GetCharacterInfo()
     -- Tier set pieces (only 2pc and 4pc actually grant bonuses)
     local tierPieces, tierComplete = self:GetTierCount()
     info.tierPieces, info.tierComplete = tierPieces, tierComplete
-    if not tierComplete then
+    if not IS_RETAIL then
+        info.tier = "Not checked on this client"
+        info.enchants = info.tier
+    elseif not tierComplete then
         info.tier = "Loading, then Refresh"
     else
         local bonus = (tierPieces >= 4 and "  (4pc active)")
@@ -544,7 +552,9 @@ function RAA:GetReadiness(info)
 
     -- Tier set: bonuses only exist at 2pc and 4pc, so score the actual benefit
     -- rather than a straight piece count.
-    if info.tierComplete then
+    if not IS_RETAIL then
+        -- Nothing to score.
+    elseif info.tierComplete then
         local t = info.tierPieces or 0
         local s = (t >= 4) and 1 or ((t >= 2) and 0.5 or 0)
         add("Tier set", 125, s, t .. "/5"
@@ -565,7 +575,7 @@ function RAA:GetReadiness(info)
             if self:CategoryStatus(cat) then have = have + 1 end
         end
     end
-    if scored > 0 then
+    if scored > 0 and IS_RETAIL then
         add("Consumables", 175, have / scored, have .. "/" .. scored .. " categories")
     end
 
@@ -593,7 +603,7 @@ function RAA:GetReadiness(info)
             if il and il > maxEq then maxEq = il end
         end
     end
-    if maxEq > 0 then
+    if maxEq > 0 and IS_RETAIL then
         local TOL, atCap, counted = 4, 0, 0   -- within 4 ilvls of your best counts
         for _, slot in ipairs({ 16, 17, 13, 14 }) do
             if GetInventoryItemLink("player", slot) then
@@ -693,7 +703,7 @@ function RAA:GetTLEList()
     local tle = _G.TalentLoadoutEx
     if type(tle) ~= "table" then return nil end
     local _, classToken = UnitClass("player")
-    local specIndex = GetSpecialization and GetSpecialization()
+    local specIndex = SpecIndex and SpecIndex()
     if not (classToken and specIndex) then return nil end
     local byClass = tle[classToken]
     local list = byClass and byClass[specIndex]
@@ -733,8 +743,8 @@ function RAA:GetLoadoutNames()
             if type(e) == "table" and e.name and e.text then out[#out + 1] = e.name end
         end
     else
-        local specIndex = GetSpecialization and GetSpecialization()
-        local specID = specIndex and GetSpecializationInfo and GetSpecializationInfo(specIndex)
+        local specIndex = SpecIndex and SpecIndex()
+        local specID = specIndex and SpecInfo and SpecInfo(specIndex)
         if specID and C_ClassTalents and C_ClassTalents.GetConfigIDsBySpecID
            and C_Traits and C_Traits.GetConfigInfo then
             for _, cfgID in ipairs(C_ClassTalents.GetConfigIDsBySpecID(specID) or {}) do
@@ -855,8 +865,7 @@ boot:SetScript("OnEvent", function(_, event, arg1)
                 if stored.scoreGold ~= nil then stored.introDone = true end
             end,
             onApply  = function()
-                if RAA.RefreshOptions then RAA:RefreshOptions() end
-                if RAA.SetScoreBarShown then RAA:SetScoreBarShown(RAA.db.barShown) end
+                if RAA.ApplyAll then RAA:ApplyAll() end
                 -- A copied profile may carry different switches.
                 if RAA.RecheckHide then RAA.RecheckHide() end
             end,

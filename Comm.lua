@@ -31,29 +31,8 @@ local RESPONSE_WINDOW = 6         -- seconds the leader waits for replies
 -- Serialization helpers
 --------------------------------------------------------------------------------
 
--- Encode { "DBM-Core", "WeakAuras" } -> "DBM-Core;WeakAuras"
-local function encodeNames(names)
-    return table.concat(names, LIST_SEP)
-end
-
-local function decodeNames(str)
-    local names = {}
-    for name in tostring(str):gmatch("[^" .. LIST_SEP .. "]+") do
-        names[#names + 1] = name
-    end
-    return names
-end
-
--- Encode { ["DBM-Core"] = "11.2.3", ["WeakAuras"] = "" } into
--- "DBM-Core=11.2.3;WeakAuras="
-local function encodeReport(map)
-    local parts = {}
-    for name, ver in pairs(map) do
-        parts[#parts + 1] = name .. KV_SEP .. (ver or "")
-    end
-    return table.concat(parts, LIST_SEP)
-end
-
+-- "DBM-Core=11.2.3;WeakAuras=" -> { ["DBM-Core"] = "11.2.3", ["WeakAuras"] = "" }.
+-- encodeChunks above is the other direction.
 local function decodeReport(str)
     local map = {}
     for pair in tostring(str):gmatch("[^" .. LIST_SEP .. "]+") do
@@ -67,10 +46,82 @@ end
 -- Sending
 --------------------------------------------------------------------------------
 
-local function channel()
+-- A group the game made for you (LFR, dungeon finder, battleground) has a channel of
+-- its own; RAID and PARTY reach nobody there.
+function RAA.GroupChannel()
+    if LE_PARTY_CATEGORY_INSTANCE and IsInGroup(LE_PARTY_CATEGORY_INSTANCE) then return "INSTANCE_CHAT" end
     if IsInRaid() then return "RAID" end
     if IsInGroup() then return "PARTY" end
     return nil
+end
+local channel = RAA.GroupChannel
+
+-- The game shuts addon messages off during boss fights and active keystones.
+function RAA.MessagesBlocked()
+    return (C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown()) and true or false
+end
+
+-- True when the client took the message. Older clients answer with true or nothing.
+function RAA.SendAddon(payload, chan, target)
+    if RAA.MessagesBlocked() then return false end
+    local result = C_ChatInfo.SendAddonMessage(PREFIX, payload, chan, target)
+    return result == nil or result == true or result == 0
+end
+
+local BLOCKED = "|cff33ff99RaidReady|r: the game blocks addon messages right now "
+             .. "(a boss fight or an active keystone), so nobody can answer. Try again after it."
+function RAA.RefuseIfBlocked()
+    if channel() and RAA.MessagesBlocked() then print(BLOCKED) return true end
+    return false
+end
+
+-- Everyone in the group a sender's name could be. Realms are left out of the match, so
+-- it can be more than one.
+local function GroupUnits(sender)
+    local key, out = RAA.NameKey(sender), {}
+    if not key then return out end
+    local units = { "player" }
+    if IsInRaid() then
+        for i = 1, GetNumGroupMembers() do units[#units + 1] = "raid" .. i end
+    elseif IsInGroup() then
+        for i = 1, GetNumGroupMembers() - 1 do units[#units + 1] = "party" .. i end
+    end
+    for _, unit in ipairs(units) do
+        if RAA.NameKey(RAA.Plain(GetUnitName(unit, true))) == key then out[#out + 1] = unit end
+    end
+    return out
+end
+
+-- Answers count from people in the group and nobody else.
+function RAA.IsGroupMember(sender) return #GroupUnits(sender) > 0 end
+
+-- Requests open a window on the raider's screen, so they are only taken from someone
+-- who could run a check, over a channel only the group can write to.
+local GROUP_CHANNELS = { RAID = true, PARTY = true, INSTANCE_CHAT = true }
+function RAA.IsGroupRequest(chan, sender)
+    if not GROUP_CHANNELS[chan] then return false end
+    for _, unit in ipairs(GroupUnits(sender)) do
+        if UnitIsGroupLeader(unit) or UnitIsGroupAssistant(unit) then return true end
+    end
+    return false
+end
+
+-- A message is at most 255 characters. A list that does not fit goes out as several
+-- messages, each complete in itself, so a raider on an older version answers each one.
+local MAX_BODY = 240
+local function encodeChunks(map)
+    local chunks, cur = {}, nil
+    for name, ver in pairs(map) do
+        local pair = name .. KV_SEP .. (ver or "")
+        if cur and #cur + 1 + #pair <= MAX_BODY then
+            cur = cur .. LIST_SEP .. pair
+        else
+            if cur then chunks[#chunks + 1] = cur end
+            cur = pair
+        end
+    end
+    chunks[#chunks + 1] = cur or ""
+    return chunks
 end
 
 -- Build this client's own report for the given required names.
@@ -95,24 +146,28 @@ function RAA:SendRequest(requiredNames)
     local req = self:GetRequirements()
     local reqMap = {}
     for _, name in ipairs(requiredNames) do reqMap[name] = req[name] or "" end
-    local payload = MSG_REQUEST .. FIELD_SEP .. encodeReport(reqMap)
+    local sent = true
     if chan then
-        C_ChatInfo.SendAddonMessage(PREFIX, payload, chan)
+        for _, chunk in ipairs(encodeChunks(reqMap)) do
+            sent = RAA.SendAddon(MSG_REQUEST .. FIELD_SEP .. chunk, chan) and sent
+        end
     end
     -- Always evaluate ourselves locally (we may be the only one, or solo testing).
     local ownReport = self:BuildOwnReport(requiredNames)
     self:OnReport(GetUnitName("player", true) or UnitName("player"), ownReport)
+    return sent
 end
 
 -- MEMBER: reply to the leader with our report, staggered by a small random
 -- delay so 20-30 simultaneous replies don't trip the throttle.
 function RAA:SendReport(leaderFullName, requiredNames)
     local report = self:BuildOwnReport(requiredNames)
-    local payload = MSG_REPORT .. FIELD_SEP .. encodeReport(report)
     local delay = math.random() * 2.0
     C_Timer.After(delay, function()
         -- Whisper directly to the requester to avoid spamming the whole raid.
-        C_ChatInfo.SendAddonMessage(PREFIX, payload, "WHISPER", leaderFullName)
+        for _, chunk in ipairs(encodeChunks(report)) do
+            RAA.SendAddon(MSG_REPORT .. FIELD_SEP .. chunk, "WHISPER", leaderFullName)
+        end
     end)
 end
 
@@ -139,7 +194,7 @@ function RAA:OnReadyCheck()
 
     local chan = channel()
     if chan then
-        C_ChatInfo.SendAddonMessage(PREFIX, MSG_SCORE .. FIELD_SEP .. score, chan)
+        RAA.SendAddon(MSG_SCORE .. FIELD_SEP .. score, chan)
     end
 end
 
@@ -176,6 +231,7 @@ function RAA:StartReadinessCheck()
         print("|cff33ff99RaidReady|r: only the raid leader or an assistant can run a check.")
         return
     end
+    if RAA.RefuseIfBlocked() then return end
     local session = { results = {} }
     for _, m in ipairs(self:GetRosterMembers()) do
         session.results[m.key] = { display = m.display, class = m.class, online = m.online }
@@ -184,12 +240,13 @@ function RAA:StartReadinessCheck()
     if self.ShowReadinessRoster then self:ShowReadinessRoster() end
 
     local chan = channel()
-    if chan then C_ChatInfo.SendAddonMessage(PREFIX, MSG_RREQ .. FIELD_SEP .. "1", chan) end
+    local sent = not chan or RAA.SendAddon(MSG_RREQ .. FIELD_SEP .. "1", chan)
     local info = self:GetCharacterInfo()
     self:OnReadinessReply(GetUnitName("player", true) or UnitName("player"), info.readiness)
 
     self._rdyToken = (self._rdyToken or 0) + 1
     local token = self._rdyToken
+    if not sent then RAA.SayUnsent() return end
     C_Timer.After(RESPONSE_WINDOW, function()
         if self._rdyToken ~= token then return end
         for _, r in pairs(session.results) do
@@ -197,6 +254,12 @@ function RAA:StartReadinessCheck()
         end
         if self.RefreshReadinessRoster then self:RefreshReadinessRoster() end
     end)
+end
+
+-- Silence after a request that never left says nothing about anybody, so nobody is
+-- marked as missing the addon and nobody is whispered.
+function RAA.SayUnsent()
+    print("|cff33ff99RaidReady|r: the request could not be sent, so nobody was asked. Wait a few seconds and run it again.")
 end
 
 function RAA:OnReadinessReply(sender, score)
@@ -224,10 +287,17 @@ function RAA:InitComm()
 
     local f = CreateFrame("Frame")
     f:RegisterEvent("CHAT_MSG_ADDON")
-    f:SetScript("OnEvent", function(_, _, prefix, text, _, sender)
+    local lastScoreAsk = 0
+    f:SetScript("OnEvent", function(_, _, prefix, text, chan, sender)
         if prefix ~= PREFIX then return end
         local kind, body = text:match("^(%u+)" .. FIELD_SEP .. "(.*)$")
         if not kind then return end
+
+        if kind == MSG_REQUEST or kind == MSG_RREQ then
+            if not RAA.IsGroupRequest(chan, sender) then return end
+        elseif not RAA.IsGroupMember(sender) then
+            return
+        end
 
         if kind == MSG_REQUEST then
             -- A raid leader asked for our addon versions. Body is name=minVer pairs.
@@ -239,8 +309,15 @@ function RAA:InitComm()
             -- Show the raider their own status locally (skip our own echo).
             local me = RAA.NameKey(GetUnitName("player", true) or UnitName("player"))
             if RAA.NameKey(sender) ~= me then
+                -- A long list arrives in pieces, one straight after another.
+                local now = GetTime()
+                if RAA.lastRequester == sender and now - (RAA.lastReqAt or 0) < 2 then
+                    for name, ver in pairs(RAA.lastReqMap or {}) do
+                        if reqMap[name] == nil then reqMap[name] = ver end
+                    end
+                end
                 -- Remember it so the raider can reopen their box with /nrr.
-                RAA.lastReqMap = reqMap
+                RAA.lastReqMap, RAA.lastReqAt = reqMap, now
                 RAA.lastRequester = sender
                 if RAA.ShowRaiderView then RAA:ShowRaiderView(reqMap, sender) end
             end
@@ -253,12 +330,14 @@ function RAA:InitComm()
             RAA:OnScoreReport(sender, tonumber(body))
 
         elseif kind == MSG_RREQ then
-            -- Leader asked for our readiness score; reply privately.
+            -- Leader asked for our readiness score; reply privately. Working it out
+            -- reads every piece of gear, so not more than once every couple of seconds.
+            if GetTime() - lastScoreAsk < 2 then return end
+            lastScoreAsk = GetTime()
             local info = RAA:GetCharacterInfo()
             if info.readiness then
                 C_Timer.After(math.random() * 1.5, function()
-                    C_ChatInfo.SendAddonMessage(PREFIX, MSG_RSCORE .. FIELD_SEP .. info.readiness,
-                        "WHISPER", sender)
+                    RAA.SendAddon(MSG_RSCORE .. FIELD_SEP .. info.readiness, "WHISPER", sender)
                 end)
             end
 
@@ -287,11 +366,12 @@ function RAA:StartCheck()
         return
     end
 
+    if RAA.RefuseIfBlocked() then return end
+
     local roster = self:GetRosterMembers()
     local session = {
         required   = required,
         results    = {},   -- [namekey] = { display, responded, worst, details }
-        startedAt  = GetTime(),
     }
     for _, m in ipairs(roster) do
         session.results[m.key] = {
@@ -308,11 +388,12 @@ function RAA:StartCheck()
     if self.ShowUI then self:ShowUI() end
     if self.RefreshResults then self:RefreshResults() end
 
-    self:SendRequest(required)
+    local sent = self:SendRequest(required)
 
     -- Close the window: anyone who hasn't answered is a non-responder.
     self._checkToken = (self._checkToken or 0) + 1
     local token = self._checkToken
+    if not sent then RAA.SayUnsent() return end
     C_Timer.After(RESPONSE_WINDOW, function()
         if self._checkToken ~= token then return end   -- superseded by a newer check
         for _, r in pairs(session.results) do
@@ -373,7 +454,11 @@ function RAA:OnReport(sender, reportMap)
         session.results[key] = entry
     end
 
-    local worst, details = self:EvaluateReport(reportMap)
+    -- Added to what they already said: a long answer comes in more than one message.
+    entry.report = entry.report or {}
+    for name, ver in pairs(reportMap) do entry.report[name] = ver end
+
+    local worst, details = self:EvaluateReport(entry.report)
     entry.responded = true
     entry.worst     = worst
     entry.details   = details

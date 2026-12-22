@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.36.0
+
+- **Long addon lists reach everybody.** A requirement list or a reply over the game's
+  message limit was dropped without a word, so raiders were marked as missing the addon.
+  Long ones are now sent in parts.
+- **Nobody is blamed for a check that never went out.** The game blocks addon messages
+  during boss fights and active keystones. RaidReady now says so instead of marking the
+  whole raid as not responding, and does the same if a request can't be sent.
+- **Works in LFR and dungeon finder groups,** which have a chat channel of their own.
+- Checks are only accepted from your raid leader or an assistant, so nobody else can
+  open the window on your screen.
+- **Helm and shoulder enchants count** towards the readiness score. Shields are no
+  longer marked as missing one.
+- Flasks from a cauldron count as flasks, and the Tidesworn and Ethereal augment runes
+  are recognised.
+- On WoW Forever, retail's enchants, tier sets and consumables are left out of the score
+  instead of counting against you.
+- Long names and missing-addon lists no longer run into the status on the right; hover
+  a row for the whole list. Tall windows stop at the edge of the screen and scroll.
+- The ready check item level saves when you press Enter or click away, not halfway
+  through typing it.
+- Opening a window in combat for the first time no longer eats your key presses.
+- Sharper addon icon.
+
 ## 0.35.3
 
 - **The RaidReady windows and the readiness bar hide while you're flying, in a vehicle

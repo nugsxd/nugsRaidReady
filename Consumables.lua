@@ -17,6 +17,11 @@ local ADDON_NAME, RAA = ...
 --------------------------------------------------------------------------------
 RAA.CONSUMABLES = {
     { category = "Flasks", items = {
+        -- Fleeting ones come out of a cauldron.
+        { name = "Fleeting Flask of Thalassian Resistance", high = 245926, low = 245927 },
+        { name = "Fleeting Flask of the Blood Knights", high = 245931, low = 245930 },
+        { name = "Fleeting Flask of the Magisters", high = 245933, low = 245932 },
+        { name = "Fleeting Flask of the Shattered Sun", high = 245929, low = 245928 },
         { name = "Flask of Thalassian Resistance", high = 241320, low = 241321 },
         { name = "Flask of the Blood Knights",     high = 241324, low = 241325 },
         { name = "Flask of the Magisters",         high = 241322, low = 241323 },
@@ -42,6 +47,8 @@ RAA.CONSUMABLES = {
     }},
     { category = "Augment Runes", items = {
         { name = "Void-Touched Augment Rune", high = 259085 },
+        { name = "Tidesworn Augment Rune",    high = 274797 },
+        { name = "Ethereal Augment Rune",     high = 243191 },
     }},
     { category = "Healthstones", items = {
         { name = "Healthstone", high = 5512 },  -- verify with /nrr ids
@@ -78,8 +85,7 @@ end
 --------------------------------------------------------------------------------
 local function itemCount(id)
     if not id then return 0 end
-    if C_Item and C_Item.GetItemCount then return C_Item.GetItemCount(id) or 0 end
-    return (GetItemCount and GetItemCount(id)) or 0
+    return C_Item.GetItemCount(id) or 0
 end
 
 function RAA:CountConsumable(entry)
@@ -130,11 +136,7 @@ local MSG_CREQ   = "CCK"   -- leader -> group: required category indices
 local MSG_CREP   = "CRP"   -- member -> leader: per-category presence (0/1)
 local RESPONSE_WINDOW = 6
 
-local function channel()
-    if IsInRaid() then return "RAID" end
-    if IsInGroup() then return "PARTY" end
-    return nil
-end
+local channel = RAA.GroupChannel
 
 -- This client's per-category presence for the given category indices.
 function RAA:BuildOwnCategoryReport(indices)
@@ -190,6 +192,8 @@ function RAA:StartConsumableCheck()
         return
     end
 
+    if RAA.RefuseIfBlocked() then return end
+
     local roster = self:GetRosterMembers()
     local session = { keys = indices, results = {} }
     for _, m in ipairs(roster) do
@@ -203,12 +207,13 @@ function RAA:StartConsumableCheck()
 
     local payload = MSG_CREQ .. FIELD_SEP .. table.concat(indices, ";")
     local chan = channel()
-    if chan then C_ChatInfo.SendAddonMessage(PREFIX, payload, chan) end
+    local sent = not chan or RAA.SendAddon(payload, chan)
     self:OnConsumableReport(GetUnitName("player", true) or UnitName("player"),
                             self:BuildOwnCategoryReport(indices))
 
     self._consumeToken = (self._consumeToken or 0) + 1
     local token = self._consumeToken
+    if not sent then RAA.SayUnsent() return end
     C_Timer.After(RESPONSE_WINDOW, function()
         if self._consumeToken ~= token then return end
         for _, r in pairs(session.results) do
@@ -238,7 +243,7 @@ end
 function RAA:RespondConsumables(leaderFullName, indices)
     local payload = MSG_CREP .. FIELD_SEP .. encodeCReport(self:BuildOwnCategoryReport(indices))
     C_Timer.After(math.random() * 2.0, function()
-        C_ChatInfo.SendAddonMessage(PREFIX, payload, "WHISPER", leaderFullName)
+        RAA.SendAddon(payload, "WHISPER", leaderFullName)
     end)
 end
 
@@ -249,10 +254,11 @@ function RAA:InitConsumableComm()
 
     local f = CreateFrame("Frame")
     f:RegisterEvent("CHAT_MSG_ADDON")
-    f:SetScript("OnEvent", function(_, _, prefix, text, _, sender)
+    f:SetScript("OnEvent", function(_, _, prefix, text, chan, sender)
         if prefix ~= PREFIX then return end
         local kind, body = text:match("^(%u+)" .. FIELD_SEP .. "(.*)$")
         if kind == MSG_CREQ then
+            if not RAA.IsGroupRequest(chan, sender) then return end
             local indices = {}
             for id in tostring(body):gmatch("%d+") do indices[#indices + 1] = tonumber(id) end
             RAA:RespondConsumables(sender, indices)
@@ -263,6 +269,7 @@ function RAA:InitConsumableComm()
                 if RAA.ShowConsumePreview then RAA:ShowConsumePreview(indices, sender) end
             end
         elseif kind == MSG_CREP then
+            if not RAA.IsGroupMember(sender) then return end
             RAA:OnConsumableReport(sender, decodeCReport(body))
         end
     end)

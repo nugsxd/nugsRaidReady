@@ -71,6 +71,21 @@ local function SafePropagate(frame, value)
     frame:SetPropagateKeyboardInput(value)
 end
 
+-- Listen for Escape, but never at the price of the keyboard. A frame that listens
+-- without passing keys on swallows all of them, and passing them on cannot be switched
+-- on in combat - so one first built mid-fight stays deaf until it is next opened.
+local function ListenForKeys(frame)
+    local function listen()
+        if frame.nugsListening or InCombatLockdown() then return end
+        frame.nugsListening = true
+        frame:SetPropagateKeyboardInput(true)
+        frame:EnableKeyboard(true)
+    end
+    frame:EnableKeyboard(false)
+    frame:HookScript("OnShow", listen)
+    listen()
+end
+
 local function Skin(frame, bg, border)
     frame:SetBackdrop({
         bgFile = WHITE, edgeFile = WHITE, edgeSize = 1,
@@ -337,8 +352,7 @@ local function AttachPopupBehaviour(popup, closeOnOutside)
     -- for every other key, so this never swallows movement or typing; it is turned off
     -- only for the Escape that is actually being handled, which is what stops the same
     -- press also reaching CloseSpecialWindows and shutting the window.
-    popup:EnableKeyboard(true)
-    SafePropagate(popup, true)
+    ListenForKeys(popup)
     popup:SetScript("OnKeyDown", function(self, key)
         if key == "ESCAPE" and not InCombatLockdown() then
             SafePropagate(self, false)
@@ -378,7 +392,7 @@ end
 --------------------------------------------------------------------------------
 -- Row pooling (with alternating shading)
 --------------------------------------------------------------------------------
-local function AcquireRow(pool, parent, index, withRemove)
+local function AcquireRow(pool, parent, index)
     local row = pool[index]
     if not row then
         row = CreateFrame("Frame", nil, parent)
@@ -392,6 +406,17 @@ local function AcquireRow(pool, parent, index, withRemove)
         row.right = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         row.right:SetPoint("RIGHT", -6, 0)
         row.right:SetJustifyH("RIGHT")
+        -- Stops where the status starts. What does not fit is in the tooltip.
+        row.left:SetPoint("RIGHT", row.right, "LEFT", -6, 0)
+        row.left:SetWordWrap(false)
+        row:SetScript("OnEnter", function(self)
+            if not self.tip then return end
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:AddLine(self.tipTitle or "")
+            GameTooltip:AddLine(self.tip, 0.8, 0.8, 0.8, true)
+            GameTooltip:Show()
+        end)
+        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
         row.btn = CreateFlatButton(row, "x", 16, 14)
         row.btn:SetPoint("RIGHT", -2, 0)
         row.btn:Hide()
@@ -399,8 +424,15 @@ local function AcquireRow(pool, parent, index, withRemove)
     end
     local col = (index % 2 == 0) and C.rowA or C.rowB
     row.bg:SetVertexColor(unpack(col))
+    row.tip = nil
+    row:EnableMouse(false)
     row:Show()
     return row
+end
+
+local function SetRowTip(row, title, tip)
+    row.tipTitle, row.tip = title, tip
+    row:EnableMouse(true)
 end
 
 local function HideExtraRows(pool, fromIndex)
@@ -515,6 +547,12 @@ end
 -- scroll top) and bottom gap (scroll bottom -> window bottom) are invariant to
 -- height, so one measurement suffices; retry once if not yet laid out. A little
 -- slack (+10) guarantees the last intended row isn't clipped into a scroll.
+-- Never taller than the screen; past that the list scrolls.
+local function setFitHeight(f, h)
+    local room = UIParent:GetHeight() * UIParent:GetEffectiveScale() / f:GetEffectiveScale() - 40
+    f:SetHeight(math.min(h, math.max(200, room)))
+end
+
 local function fitRows(f, scroll, rows)
     if not (f and scroll and f:IsShown()) then return end
     local ft, st, sb, fb = f:GetTop(), scroll:GetTop(), scroll:GetBottom(), f:GetBottom()
@@ -522,7 +560,7 @@ local function fitRows(f, scroll, rows)
         C_Timer.After(0, function() fitRows(f, scroll, rows) end)
         return
     end
-    f:SetHeight((ft - st) + rows * ROW_H + (sb - fb) + 10)
+    setFitHeight(f, (ft - st) + rows * ROW_H + (sb - fb) + 10)
 end
 
 -- Fit a window to the actual pixel height of its scroll content (accounts for
@@ -535,7 +573,7 @@ local function fitContentPx(f, scroll, px)
         C_Timer.After(0, function() fitContentPx(f, scroll, px) end)
         return
     end
-    f:SetHeight((ft - st) + px + (sb - fb) + 12)
+    setFitHeight(f, (ft - st) + px + (sb - fb) + 12)
 end
 
 -- Settings gear button placed just left of the close button.
@@ -840,7 +878,7 @@ function RAA:RefreshRequirements()
 
     if #names == 0 then
         HideExtraRows(f.reqRows, 1)
-        local row = AcquireRow(f.reqRows, content, 1, false)
+        local row = AcquireRow(f.reqRows, content, 1)
         row:SetPoint("TOPLEFT", 0, 0); row:SetWidth(width)
         row.bg:SetVertexColor(0, 0, 0, 0)
         row.left:SetText("|cff777777No required addons yet - add some above.|r")
@@ -851,7 +889,7 @@ function RAA:RefreshRequirements()
 
     local y = 0
     for i, name in ipairs(names) do
-        local row = AcquireRow(f.reqRows, content, i, true)
+        local row = AcquireRow(f.reqRows, content, i)
         row:SetPoint("TOPLEFT", 0, y); row:SetWidth(width)
         local minv = req[name]
         local verText = (minv == nil or minv == "") and "(any)" or (">= " .. minv)
@@ -909,13 +947,17 @@ function RAA:RefreshResults()
     local counts = { ok = 0, bad = 0, waiting = 0 }
     local y = 0
     for i, r in ipairs(list) do
-        local row = AcquireRow(f.resRows, content, i, false)
+        local row = AcquireRow(f.resRows, content, i)
         row:SetPoint("TOPLEFT", 0, y); row:SetWidth(width)
         row.btn:Hide()
 
         local s = STATUS[r.worst] or STATUS.pending
-        local detail = (r.worst ~= "ok" and r.worst ~= "pending" and r.responded)
-                       and ("   |cff888888" .. detailString(r.details) .. "|r") or ""
+        local detail = ""
+        if r.worst ~= "ok" and r.worst ~= "pending" and r.responded then
+            local bad = detailString(r.details)
+            detail = "   |cff888888" .. bad .. "|r"
+            SetRowTip(row, r.display, bad)
+        end
         row.left:SetText("|c" .. classColorHex(r.class) .. (r.display or "?") .. "|r" .. detail)
         row.right:Show()
         row.right:SetText(s.text)
@@ -1048,7 +1090,7 @@ function RAA:ShowRaiderView(reqMap, requester)
     local width = f.scroll:GetWidth()
     local y = 0
     for i, name in ipairs(names) do
-        local row = AcquireRow(f.rows, content, i, false)
+        local row = AcquireRow(f.rows, content, i)
         row:SetPoint("TOPLEFT", 0, y); row:SetWidth(width)
         row.btn:Hide()
         local d = details[name]
@@ -1239,7 +1281,7 @@ function RAA:RefreshConsumeResults()
     local counts = { ok = 0, bad = 0, waiting = 0 }
     local y = 0
     for i, r in ipairs(list) do
-        local row = AcquireRow(f.consumeResRows, content, i, false)
+        local row = AcquireRow(f.consumeResRows, content, i)
         row:SetPoint("TOPLEFT", 0, y); row:SetWidth(width); row.btn:Hide()
         local s = STATUS[r.worst] or STATUS.pending
         local detail = ""
@@ -1252,6 +1294,7 @@ function RAA:RefreshConsumeResults()
                 end
             end
             detail = "   |cff888888" .. table.concat(miss, ", ") .. "|r"
+            SetRowTip(row, r.display, "Missing: " .. table.concat(miss, ", "))
         end
         row.left:SetText("|c" .. classColorHex(r.class) .. (r.display or "?") .. "|r" .. detail)
         row.right:Show(); row.right:SetText(s.text)
@@ -1333,7 +1376,7 @@ local function renderConsumeCategory(f, catEntry, ri, y, onlyOwned, optionsWhenE
     local width = f.scroll:GetWidth()
     local hasAny, items = RAA:CategoryStatus(catEntry)
 
-    local h = AcquireRow(f.consumeRows, content, ri, false)
+    local h = AcquireRow(f.consumeRows, content, ri)
     h:SetPoint("TOPLEFT", 0, y); h:SetWidth(width); h.btn:Hide()
     h.left:SetText("|cff9fd7ff" .. catEntry.category .. "|r")
     h.right:Show()
@@ -1347,7 +1390,7 @@ local function renderConsumeCategory(f, catEntry, ri, y, onlyOwned, optionsWhenE
     for _, ic in ipairs(items) do
         local ct = RAA:ConsumableCountText(ic.hc, ic.lc)
         if ct or (not onlyOwned) or (optionsWhenEmpty and not hasAny) then
-            local row = AcquireRow(f.consumeRows, content, ri, false)
+            local row = AcquireRow(f.consumeRows, content, ri)
             row:SetPoint("TOPLEFT", 0, y); row:SetWidth(width); row.btn:Hide()
             row.left:SetText("   |cffb0b0b0" .. ic.item.name .. "|r")
             row.right:Show()
@@ -2247,7 +2290,7 @@ function RAA:RefreshReadinessRoster()
 
     local y, reporting, sum = 0, 0, 0
     for i, r in ipairs(list) do
-        local row = AcquireRow(f.rdyRows, content, i, false)
+        local row = AcquireRow(f.rdyRows, content, i)
         row:SetPoint("TOPLEFT", 0, y); row:SetWidth(width); row.btn:Hide()
         row.left:SetText("|c" .. classColorHex(r.class) .. (r.display or "?") .. "|r")
         row.right:Show()
@@ -2414,9 +2457,14 @@ local function BuildSettings()
     local rcBox = CreateFlatEditBox(f, 60, 20)
     rcBox:SetPoint("TOPLEFT", 230, -242)
     rcBox:SetNumeric(true)
-    rcBox:SetScript("OnTextChanged", function(s)
+    -- Saved when you are done with it, not on the way: clearing "700" to type something
+    -- else used to leave the threshold at 7.
+    rcBox:SetScript("OnEnterPressed", function(s) s:ClearFocus() end)
+    rcBox:HookScript("OnEditFocusLost", function(s)
+        if not RAA.db then return end
         local v = tonumber(s:GetText())
-        if v and v >= 0 and RAA.db then RAA.db.rcThreshold = v end
+        if v then RAA.db.rcThreshold = math.max(0, math.min(1000, v)) end
+        s:SetText(tostring(RAA.db.rcThreshold or 700))
     end)
     f.rcBox = rcBox
 
@@ -2542,9 +2590,24 @@ function RAA:ApplyScale()
     -- numeric loop: some frames may be nil, which would stop ipairs early
     local frames = { self.frame, self.consumeFrame, self.raiderFrame, self.raiderConsumeFrame,
                      self.infoFrame, self.scoreBar, self.rcFrame, self.readinessFrame }
-    for i = 1, #frames do
+    for i = 1, 8 do
         if frames[i] then frames[i]:SetScale(s) end
     end
+end
+
+-- After settings arrive from another character: everything they show in, redrawn.
+function RAA:ApplyAll()
+    self:SetScoreBarShown(self.db.barShown)
+    local p, bar = self.db.barPos or {}, self.scoreBar
+    if bar then
+        bar:ClearAllPoints()
+        bar:SetPoint(p.point or "CENTER", UIParent, p.point or "CENTER", p.x or 0, p.y or -220)
+    end
+    self:ApplyScale()
+    if self.SetMinimapShown then self:SetMinimapShown(not self.db.minimapHidden) end
+    if self.frame then self:RefreshRequirements() end
+    if self.consumeFrame then self:RefreshConsumeConfig() end
+    if self.settingsFrame then self.settingsFrame:Hide() end
 end
 
 --------------------------------------------------------------------------------
