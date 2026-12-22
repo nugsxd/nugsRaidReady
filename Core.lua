@@ -382,6 +382,12 @@ function RAA:GetCharacterInfo()
     if specIndex and SpecInfo then
         specID, specName = SpecInfo(specIndex)
     end
+    -- Forever answers with one id per class. That id is still the one its loadouts are
+    -- kept under, so only the name comes from the tree with the most points.
+    if self.IS_FOREVER then
+        local _, treeName = self.ForeverSpec()
+        specName = treeName
+    end
     info.spec = specName or "None"
 
     -- Talent loadout (the saved config currently selected for this spec)

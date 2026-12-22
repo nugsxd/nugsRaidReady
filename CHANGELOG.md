@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.36.1
+
+- **WoW Forever: the Character tab shows your real spec,** which is the talent tree with the
+  most points in it.
+
 ## 0.36.0
 
 - **Long addon lists reach everybody.** A requirement list or a reply over the game's
