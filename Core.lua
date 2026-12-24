@@ -818,6 +818,7 @@ local SUITE_DEFAULTS = {
     -- battle (nugsHide.lua, which loads before this file). Off is stored as false.
     hideWhen           = RAA.HIDE_DEFAULTS,
 }
+RAA.DEFAULTS = SUITE_DEFAULTS   -- what the settings window offers to go back to
 
 local function RegisterWithSuite()
     _G.nugsSuiteRegistry = _G.nugsSuiteRegistry or {}

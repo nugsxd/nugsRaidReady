@@ -4,33 +4,37 @@
 -- Unauthorized copying, distribution, or modification is prohibited. See LICENSE.
 --------------------------------------------------------------------------------
 -- RaidReady  -  UI.lua
--- Flat, ElvUI-style dark skin. One movable window: required-addon editor on top
--- (with a "Browse installed" picker) and the compliance roster below.
+-- Every window: the leader's (required-addon editor, compliance roster, consumables,
+-- character), the raider's, the readiness bar and the settings.
+--
+-- The settings window is built from nugsUI.lua, shared with the rest of the nugs
+-- addons. The others keep their own layout and take their surfaces from it, through the
+-- helpers below.
 local ADDON_NAME, RAA = ...
+local Kit = RAA.Kit
 
 --------------------------------------------------------------------------------
 -- Theme
 --------------------------------------------------------------------------------
 local WHITE = "Interface\\Buttons\\WHITE8X8"
 local C = {
-    bg     = { 0.07, 0.07, 0.07, 0.96 },
-    header = { 0.10, 0.10, 0.10, 1.00 },
-    panel  = { 0.10, 0.10, 0.10, 0.90 },
-    input  = { 0.14, 0.14, 0.14, 1.00 },
-    border = { 0.00, 0.00, 0.00, 1.00 },
-    btn    = { 0.16, 0.16, 0.16, 1.00 },
-    btnHi  = { 0.24, 0.24, 0.24, 1.00 },
+    bg     = Kit.C.window,
+    header = Kit.C.rail,
+    panel  = Kit.C.card,
+    input  = Kit.C.well,
+    border = Kit.C.cardRim,
+    hover  = Kit.C.hover,
+    title  = Kit.C.text,
     accent = { 0.35, 0.72, 1.00, 1.00 },   -- storm / lightning blue
-    rowA   = { 1, 1, 1, 0.025 },
-    rowB   = { 1, 1, 1, 0.055 },
+    rowA   = { 1, 1, 1, 0.000 },
+    rowB   = { 1, 1, 1, 0.028 },
     text   = { 0.82, 0.82, 0.82 },
     faint  = { 0.50, 0.50, 0.50 },
     gold   = { 1.00, 0.84, 0.42 },         -- Valarjar gold
-    guild  = { 0.55, 0.82, 1.00 },         -- accent for byline text
 }
 
--- Matches the nugs family header: gold addon name, storm-blue version tail.
-local TITLE_TEXT = "nugsRaidReady |cff8cd2ffv" .. (RAA.version or "?") .. "|r"
+-- As in the settings window: the name in white, the version quieter beside it.
+local TITLE_TEXT = "nugsRaidReady  |cff8f99abv" .. (RAA.version or "?") .. "|r"
 
 local STATUS = {
     ok         = { text = "OK",              color = {0.35, 0.90, 0.45} },
@@ -60,7 +64,7 @@ displayHost:SetAllPoints(UIParent)
 RAA.displayHost = displayHost
 
 --------------------------------------------------------------------------------
--- Flat-styling helpers
+-- Surfaces and controls
 --------------------------------------------------------------------------------
 -- SetPropagateKeyboardInput is protected during combat, and a blocked call is not a
 -- Lua error: pcall does not contain it, it raises ADDON_ACTION_BLOCKED and taints the
@@ -86,91 +90,84 @@ local function ListenForKeys(frame)
     listen()
 end
 
-local function Skin(frame, bg, border)
-    frame:SetBackdrop({
-        bgFile = WHITE, edgeFile = WHITE, edgeSize = 1,
-        insets = { left = 1, right = 1, top = 1, bottom = 1 },
-    })
-    frame:SetBackdropColor(unpack(bg or C.panel))
-    frame:SetBackdropBorderColor(unpack(border or C.border))
+-- A rounded box behind a frame, answering to the two calls a Backdrop would. A window
+-- (C.bg) also gets a shadow; one given a radius of its own is a small thing and does not.
+local RADIUS = { [C.bg] = 12, [C.panel] = 8, [C.input] = 6 }
+local function Skin(frame, bg, radius)
+    if bg == C.bg and not radius then Kit.Shadow(frame, 24, 0.6, 12) end
+    local box = Kit.Panel(frame, radius or RADIUS[bg], bg, bg == C.bg and Kit.C.rim or C.border, "BACKGROUND", -6)
+    function frame:SetBackdropColor(...) box:SetFill(...) end
+    function frame:SetBackdropBorderColor(...) box:SetRim(...) end
 end
 
 local function CreateFlatFrame(parent, bg)
-    local fr = CreateFrame("Frame", nil, parent, "BackdropTemplate")
+    local fr = CreateFrame("Frame", nil, parent)
     Skin(fr, bg or C.panel)
     return fr
 end
 
+-- The strip along the top of a window. Rounded where the window is, square below.
+local function CreateHeader(parent)
+    local header = CreateFrame("Frame", nil, parent)
+    Kit.Round(header, 11, C.header)
+    local square = header:CreateTexture(nil, "BACKGROUND", nil, 1)
+    square:SetPoint("BOTTOMLEFT"); square:SetPoint("BOTTOMRIGHT")
+    square:SetHeight(12)
+    square:SetColorTexture(unpack(C.header))
+    local seam = header:CreateTexture(nil, "BORDER")
+    seam:SetPoint("BOTTOMLEFT"); seam:SetPoint("BOTTOMRIGHT")
+    seam:SetHeight(1)
+    seam:SetColorTexture(unpack(C.border))
+    return header
+end
+
 local function CreateFlatButton(parent, text, w, h)
-    local b = CreateFrame("Button", nil, parent, "BackdropTemplate")
-    b:SetSize(w, h)
-    Skin(b, C.btn)
-    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    b.text:SetPoint("CENTER")
-    b.text:SetText(text)
-    b.text:SetTextColor(unpack(C.text))
-    b:SetScript("OnEnter", function(s)
-        s:SetBackdropColor(unpack(C.btnHi))
-        s:SetBackdropBorderColor(unpack(C.accent))
-        s.text:SetTextColor(1, 1, 1)
-    end)
-    b:SetScript("OnLeave", function(s)
-        s:SetBackdropColor(unpack(C.btn))
-        s:SetBackdropBorderColor(unpack(C.border))
-        s.text:SetTextColor(unpack(C.text))
-    end)
-    -- Enable/disable with a greyed look. Disabling mouse also suppresses the
-    -- hover recolor, so a disabled button stays visibly inert.
-    function b:SetFlatEnabled(enabled)
-        if enabled then
-            self:EnableMouse(true)
-            self:SetBackdropColor(unpack(C.btn))
-            self:SetBackdropBorderColor(unpack(C.border))
-            self.text:SetTextColor(unpack(C.text))
-        else
-            self:EnableMouse(false)
-            self:SetBackdropColor(0.10, 0.10, 0.10, 1)
-            self:SetBackdropBorderColor(unpack(C.border))
-            self.text:SetTextColor(0.40, 0.40, 0.40)
-        end
-    end
+    local b = Kit.Button(parent, text, w, h)
+    function b:SetFlatEnabled(enabled) self:SetGrey(not enabled) end
     return b
 end
 
--- Flat checkbox with a label.
+-- Just an icon, with no box until the mouse is on it.
+local function CreateIconButton(parent, icon, w, h, size)
+    return Kit.Button(parent, "", w, h, nil, "ghost"):SetIcon(icon, size or 11)
+end
+
+-- Checkbox with a label.
 local function CreateFlatCheck(parent, label)
-    local cb = CreateFrame("Button", nil, parent, "BackdropTemplate")
+    local cb = CreateFrame("Button", nil, parent)
     cb:SetSize(16, 16)
-    Skin(cb, C.input)
-    cb.check = cb:CreateTexture(nil, "OVERLAY")
+    Skin(cb, C.input, 4)
+    cb.check = Kit.Glyph(cb, "check", 11, Kit.C.onAccent, "OVERLAY")
     cb.check:SetPoint("CENTER")
-    cb.check:SetSize(9, 9)
-    cb.check:SetTexture(WHITE)
-    cb.check:SetVertexColor(unpack(C.accent))
-    cb.check:Hide()
     cb.label = cb:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     cb.label:SetPoint("LEFT", cb, "RIGHT", 6, 0)
     cb.label:SetText(label)
     cb.label:SetTextColor(unpack(C.text))
+    local function Paint(self)
+        self.check:SetShown(self.checked)
+        self:SetBackdropColor(unpack(self.checked and C.accent or C.input))
+        self:SetBackdropBorderColor(unpack((self.checked or self.over) and C.accent or Kit.C.rim))
+    end
     function cb:SetChecked(v)
         self.checked = v and true or false
-        if self.checked then self.check:Show() else self.check:Hide() end
+        Paint(self)
     end
     cb:SetScript("OnClick", function(s)
         s:SetChecked(not s.checked)
         if s.onToggle then s.onToggle(s.checked) end
     end)
-    cb:SetScript("OnEnter", function(s) s:SetBackdropBorderColor(unpack(C.accent)) end)
-    cb:SetScript("OnLeave", function(s) s:SetBackdropBorderColor(unpack(C.border)) end)
+    cb:SetScript("OnEnter", function(s) s.over = true; Paint(s) end)
+    cb:SetScript("OnLeave", function(s) s.over = false; Paint(s) end)
+    cb:SetChecked(false)
     return cb
 end
 
 local function CreateFlatEditBox(parent, w, h)
-    local eb = CreateFrame("EditBox", nil, parent, "BackdropTemplate")
+    local eb = CreateFrame("EditBox", nil, parent)
     eb:SetSize(w, h)
     eb:SetAutoFocus(false)
     eb:SetFontObject("GameFontHighlightSmall")
-    eb:SetTextInsets(6, 6, 0, 0)
+    eb:SetTextInsets(7, 7, 0, 0)
     Skin(eb, C.input)
     eb:SetScript("OnEscapePressed", eb.ClearFocus)
     eb:SetScript("OnEditFocusGained", function(s) s:SetBackdropBorderColor(unpack(C.accent)) end)
@@ -178,16 +175,28 @@ local function CreateFlatEditBox(parent, w, h)
     return eb
 end
 
--- Static accent bar under a window header. (Was an animated lightning effect;
--- made static to keep the addon lightweight - no per-frame OnUpdate.)
-local function addAccentBar(header)
-    local bar = header:CreateTexture(nil, "OVERLAY")
-    bar:SetTexture(WHITE)
-    bar:SetPoint("BOTTOMLEFT", 0, 0)
-    bar:SetPoint("BOTTOMRIGHT", 0, 0)
-    bar:SetHeight(3)
-    bar:SetVertexColor(unpack(C.accent))
-    return bar
+-- The filled part of a bar, rounded like the box it lies in. What comes back is the
+-- area it covers: anchor it, then SetWidth and SetVertexColor it like a texture.
+-- Narrower than its own two corners it cannot be drawn, so that is its least width, and
+-- a width of 1 (nothing to show) hides it.
+--
+-- `strength` below 1 mixes the colour into the window's rather than letting it show
+-- through: the box is made of pieces that overlap a little, and see-through they show.
+local function CreateFill(parent, radius, strength)
+    local s, under = strength or 1, C.bg
+    local area = parent:CreateTexture(nil, "ARTWORK")
+    area:SetColorTexture(0, 0, 0, 0)
+    local box = Kit.Round(parent, radius, C.accent, "ARTWORK", 0, area)
+    local SetWidth = area.SetWidth
+    function area:SetWidth(w)
+        SetWidth(self, math.max(w, radius * 2))
+        box:SetShown(w > 1)
+    end
+    function area:SetVertexColor(r, g, b)
+        box:SetColor(under[1] + (r - under[1]) * s, under[2] + (g - under[2]) * s, under[3] + (b - under[3]) * s)
+    end
+    area:SetWidth(1)
+    return area
 end
 
 -- Scroll list with a thin custom bar rather than Blizzard's.
@@ -197,7 +206,7 @@ end
 -- frame, not a texture: a texture cannot take mouse input, so a drawn-on indicator
 -- would have been decoration.
 --
--- BAR_W is the grab area and is wider than the 3px line you can see, because a 3px
+-- BAR_W is the grab area and is wider than the 4px line you can see, because a 4px
 -- target is not something anybody can reliably hit. The whole bar hides when
 -- everything fits, so it never eats a click on a row underneath it.
 local function CreateScrollList(parent, w, h)
@@ -216,20 +225,18 @@ local function CreateScrollList(parent, w, h)
     bar:SetWidth(BAR_W)
     bar:EnableMouse(true)
 
-    local track = bar:CreateTexture(nil, "ARTWORK")
-    track:SetPoint("TOPRIGHT", 0, 0)
-    track:SetPoint("BOTTOMRIGHT", 0, 0)
-    track:SetWidth(3)
-    track:SetColorTexture(1, 1, 1, 0.05)
-
     local thumb = CreateFrame("Frame", nil, bar)
     thumb:SetWidth(BAR_W)
     thumb:EnableMouse(true)
-    local thumbTex = thumb:CreateTexture(nil, "OVERLAY")
-    thumbTex:SetPoint("TOPRIGHT", 0, 0)
-    thumbTex:SetPoint("BOTTOMRIGHT", 0, 0)
-    thumbTex:SetWidth(3)
-    thumbTex:SetColorTexture(unpack(C.accent))
+    local area = thumb:CreateTexture(nil, "BACKGROUND")
+    area:SetPoint("TOPRIGHT", 0, 0)
+    area:SetPoint("BOTTOMRIGHT", 0, 0)
+    area:SetWidth(4)
+    area:SetColorTexture(0, 0, 0, 0)
+    local pill = Kit.Round(thumb, 2, { 1, 1, 1, 0.16 }, "ARTWORK", 0, area)
+    local function Paint() pill:SetColor(1, 1, 1, (thumb.grabY or thumb.over) and 0.38 or 0.16) end
+    thumb:SetScript("OnEnter", function(self) self.over = true; Paint() end)
+    thumb:SetScript("OnLeave", function(self) self.over = false; Paint() end)
 
     local function MaxScroll()
         return math.max(0, (content:GetHeight() or 1) - (scroll:GetHeight() or 1))
@@ -277,14 +284,15 @@ local function CreateScrollList(parent, w, h)
     thumb:SetScript("OnMouseDown", function(self)
         self.grabY      = CursorY()
         self.grabScroll = scroll:GetVerticalScroll()
-        thumbTex:SetColorTexture(1, 1, 1, 0.9)
+        Paint()
         self:SetScript("OnUpdate", OnDrag)
     end)
     -- OnHide as well as OnMouseUp: releasing outside the frame does not always
     -- deliver OnMouseUp, and a leftover OnUpdate would drag the list around forever.
     local function EndDrag(self)
         self:SetScript("OnUpdate", nil)
-        thumbTex:SetColorTexture(unpack(C.accent))
+        self.grabY = nil
+        Paint()
     end
     thumb:SetScript("OnMouseUp", EndDrag)
     thumb:SetScript("OnHide", EndDrag)
@@ -302,7 +310,7 @@ local function CreateScrollList(parent, w, h)
     content:SetScript("OnSizeChanged", function() scroll:UpdateBar() end)
     scroll:SetScript("OnShow", function(self) self:UpdateBar() end)
 
--- If the content frame is still sitting at zero when the scroll frame gets its
+    -- If the content frame is still sitting at zero when the scroll frame gets its
     -- real size, give it that size. A frame positioned by anchors measures 0 until a
     -- layout pass has run, so a caller that sized its content from scroll:GetWidth()
     -- on the very first call built every row zero-wide - which is the "the list is
@@ -417,7 +425,7 @@ local function AcquireRow(pool, parent, index)
             GameTooltip:Show()
         end)
         row:SetScript("OnLeave", function() GameTooltip:Hide() end)
-        row.btn = CreateFlatButton(row, "x", 16, 14)
+        row.btn = CreateIconButton(row, "close", 16, 14, 8)
         row.btn:SetPoint("RIGHT", -2, 0)
         row.btn:Hide()
         pool[index] = row
@@ -490,6 +498,16 @@ local function placeBeside(win, ref)
     local goRight = rightFits or (not leftFits and (screenW - refRight) >= refLeft)
 
     win:ClearAllPoints()
+    -- Too wide for either side: whole on the screen and over part of `ref`, rather than
+    -- beside it and cut off. Over its left, whenever that leaves the gear and the close
+    -- button at its top right to be clicked - which it does with `ref` in the middle.
+    if win.keepWhole and not (rightFits or leftFits) then
+        local left = winW <= refRight - 70 * rs
+        win:SetClampedToScreen(true)
+        win:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT",
+                     (left and 0 or screenW - winW) / ws, ref:GetTop() * rs / ws)
+        return
+    end
     win:SetClampedToScreen(false)
     if goRight then
         win:SetPoint("TOPLEFT", ref, "TOPRIGHT", gap, 0)
@@ -512,22 +530,26 @@ local function CreateTabBar(win, activeKey, onSwitch)
         { key = "consumables", text = "Consumables" },
         { key = "info",        text = "Character" },
     }
-    local margin, gap = 10, 4
-    local tabW = math.floor((win:GetWidth() - margin * 2 - gap * (#defs - 1)) / #defs)
-    local x = margin
-    for _, d in ipairs(defs) do
-        local b = CreateFlatButton(win, d.text, tabW, 20)
-        b:SetPoint("TOPLEFT", x, -40)   -- gap below the header so the accent bar stands out
-        if d.key == activeKey then
-            b:SetScript("OnEnter", nil)
-            b:SetScript("OnLeave", nil)
-            b:SetBackdropColor(unpack(C.btnHi))
-            b:SetBackdropBorderColor(unpack(C.accent))
-            b.text:SetTextColor(1, 1, 1)
-        else
+    -- One sunk track, the open tab raised in it.
+    local margin, inset = 10, 2
+    local track = CreateFlatFrame(win, C.input)
+    track:SetPoint("TOPLEFT", margin, -36)
+    track:SetPoint("TOPRIGHT", -margin, -36)
+    track:SetHeight(24)
+    local tabW = (win:GetWidth() - (margin + inset) * 2) / #defs
+    for i, d in ipairs(defs) do
+        local active = d.key == activeKey
+        local b = CreateFrame("Button", nil, track)
+        b:SetSize(tabW, 20)
+        b:SetPoint("LEFT", inset + (i - 1) * tabW, 0)
+        if active then Kit.Round(b, 5, C.hover) end
+        local text = Kit.Text(b, d.text, 11.5, active and { 1, 1, 1 } or Kit.C.sub)
+        text:SetPoint("CENTER")
+        if not active then
+            b:SetScript("OnEnter", function() text:SetTextColor(unpack(Kit.C.text)) end)
+            b:SetScript("OnLeave", function() text:SetTextColor(unpack(Kit.C.sub)) end)
             b:SetScript("OnClick", function() onSwitch(d.key) end)
         end
-        x = x + tabW + gap
     end
 end
 
@@ -578,11 +600,8 @@ end
 
 -- Settings gear button placed just left of the close button.
 local function addSettingsButton(header, closeBtn)
-    local gear = CreateFrame("Button", nil, header)
-    gear:SetSize(18, 18)
-    gear:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
-    gear:SetNormalTexture("Interface\\Buttons\\UI-OptionsButton")
-    gear:SetHighlightTexture("Interface\\Buttons\\UI-OptionsButton")
+    local gear = CreateIconButton(header, "tune", 22, 18, 12)
+    gear:SetPoint("RIGHT", closeBtn, "LEFT", -2, 0)
     gear:SetScript("OnClick", function() RAA:ToggleSettings() end)
     return gear
 end
@@ -643,21 +662,21 @@ function RAA:RefreshBrowser(filter)
     for i, entry in ipairs(names) do
         local row = fly.rows[i]
         if not row then
-            row = CreateFrame("Button", nil, content, "BackdropTemplate")
+            row = CreateFrame("Button", nil, content)
             row:SetHeight(18)
             row.bg = row:CreateTexture(nil, "BACKGROUND"); row.bg:SetAllPoints(); row.bg:SetTexture(WHITE)
             row.name = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
             row.name:SetPoint("LEFT", 4, 0); row.name:SetJustifyH("LEFT")
             row.ver = row:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
             row.ver:SetPoint("RIGHT", -6, 0); row.ver:SetJustifyH("RIGHT")
-            row:SetScript("OnEnter", function(s) s.bg:SetVertexColor(unpack(C.accent)); s.bg:SetAlpha(0.35) end)
-            row:SetScript("OnLeave", function(s) s.bg:SetAlpha(1); s.bg:SetVertexColor(unpack((s.idx % 2 == 0) and C.rowA or C.rowB)) end)
+            row:SetScript("OnEnter", function(s) s.bg:SetVertexColor(unpack(C.hover)) end)
+            row:SetScript("OnLeave", function(s) s.bg:SetVertexColor(unpack((s.idx % 2 == 0) and C.rowA or C.rowB)) end)
             fly.rows[i] = row
         end
         row.idx = i
         row:SetPoint("TOPLEFT", 0, y)
         row:SetPoint("TOPRIGHT", 0, y)
-        row.bg:SetAlpha(1); row.bg:SetVertexColor(unpack((i % 2 == 0) and C.rowA or C.rowB))
+        row.bg:SetVertexColor(unpack((i % 2 == 0) and C.rowA or C.rowB))
         row.name:SetText(entry.name)
         row.name:SetTextColor(unpack(C.text))
         row.ver:SetText(entry.version ~= "" and entry.version or "-")
@@ -684,7 +703,7 @@ end
 local function BuildUI()
     if RAA.frame then return RAA.frame end
 
-    local f = CreateFrame("Frame", "RaidReadyFrame", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyFrame", displayHost)
     f:SetSize(440, 604)
     f:SetPoint("CENTER")
     f:SetMovable(true)
@@ -695,7 +714,7 @@ local function BuildUI()
     f:SetScale((RAA.db and RAA.db.uiScale) or 1)
 
     -- Header bar (drag handle)
-    local header = CreateFlatFrame(f, C.header)
+    local header = CreateHeader(f)
     header:SetPoint("TOPLEFT", 1, -1)
     header:SetPoint("TOPRIGHT", -1, -1)
     header:SetHeight(30)
@@ -716,9 +735,6 @@ local function BuildUI()
         end,
     })
 
-    -- accent underline
-    addAccentBar(header)
-
     local icon = header:CreateTexture(nil, "OVERLAY")
     icon:SetSize(18, 18)
     icon:SetPoint("LEFT", 10, 0)
@@ -728,13 +744,11 @@ local function BuildUI()
     local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
     title:SetText(TITLE_TEXT)
-    title:SetTextColor(unpack(C.gold))
+    title:SetTextColor(unpack(C.title))
 
-    local close = CreateFlatButton(header, "x", 22, 18)
+    local close = CreateIconButton(header, "close", 22, 18)
     close:SetPoint("RIGHT", -6, 0)
     close:SetScript("OnClick", function() f:Hide() end)
-    -- keep hover behavior from CreateFlatButton but re-add the click text
-    close.text:SetText("x")
 
     addSettingsButton(header, close)
     CreateTabBar(f, "addons", function(k) RAA:SwitchLeaderTab(k) end)
@@ -985,7 +999,7 @@ end
 local function BuildRaiderView()
     if RAA.raiderFrame then return RAA.raiderFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyRaiderFrame", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyRaiderFrame", displayHost)
     f:SetSize(340, 274)
     f:SetPoint("CENTER", 0, 140)
     f:SetMovable(true)
@@ -997,7 +1011,7 @@ local function BuildRaiderView()
     -- Closing forgets a manual drag, so reopening re-docks beside the main window.
     f:SetScript("OnHide", function(s) s.userMoved = nil end)
 
-    local header = CreateFlatFrame(f, C.header)
+    local header = CreateHeader(f)
     header:SetPoint("TOPLEFT", 1, -1)
     header:SetPoint("TOPRIGHT", -1, -1)
     header:SetHeight(28)
@@ -1018,8 +1032,6 @@ local function BuildRaiderView()
         end,
     })
 
-    addAccentBar(header)
-
     local icon = header:CreateTexture(nil, "OVERLAY")
     icon:SetSize(18, 18)
     icon:SetPoint("LEFT", 10, 0)
@@ -1029,9 +1041,9 @@ local function BuildRaiderView()
     local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("LEFT", icon, "RIGHT", 8, 0)
     title:SetText(TITLE_TEXT)
-    title:SetTextColor(unpack(C.gold))
+    title:SetTextColor(unpack(C.title))
 
-    local close = CreateFlatButton(header, "x", 22, 18)
+    local close = CreateIconButton(header, "close", 22, 18)
     close:SetPoint("RIGHT", -6, 0)
     close:SetScript("OnClick", function() f:Hide() end)
     addSettingsButton(header, close)
@@ -1147,7 +1159,7 @@ end
 -- Consumables: leader window (config + results)
 --------------------------------------------------------------------------------
 local function addSkinnedHeader(f, titleText, tabActiveKey, onSwitch)
-    local header = CreateFlatFrame(f, C.header)
+    local header = CreateHeader(f)
     header:SetPoint("TOPLEFT", 1, -1)
     header:SetPoint("TOPRIGHT", -1, -1)
     header:SetHeight(30)
@@ -1167,13 +1179,12 @@ local function addSkinnedHeader(f, titleText, tabActiveKey, onSwitch)
             self:SetClampedToScreen(true)
         end,
     })
-    addAccentBar(header)
     local icon = header:CreateTexture(nil, "OVERLAY")
     icon:SetSize(18, 18); icon:SetPoint("LEFT", 10, 0)
     icon:SetTexture("Interface\\AddOns\\nugsRaidReady\\icon"); icon:SetTexCoord(0, 1, 0, 1)
     local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("LEFT", icon, "RIGHT", 8, 0); title:SetText(TITLE_TEXT); title:SetTextColor(unpack(C.gold))
-    local close = CreateFlatButton(header, "x", 22, 18)
+    title:SetPoint("LEFT", icon, "RIGHT", 8, 0); title:SetText(TITLE_TEXT); title:SetTextColor(unpack(C.title))
+    local close = CreateIconButton(header, "close", 22, 18)
     close:SetPoint("RIGHT", -6, 0); close:SetScript("OnClick", function() f:Hide() end)
     addSettingsButton(header, close)
     CreateTabBar(f, tabActiveKey, onSwitch)
@@ -1182,7 +1193,7 @@ end
 local function BuildConsumeUI()
     if RAA.consumeFrame then return RAA.consumeFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyConsumeFrame", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyConsumeFrame", displayHost)
     f:SetSize(440, 604)
     f:SetPoint("CENTER")
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -1330,7 +1341,7 @@ end
 local function BuildRaiderConsume()
     if RAA.raiderConsumeFrame then return RAA.raiderConsumeFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyRaiderConsumeFrame", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyRaiderConsumeFrame", displayHost)
     f:SetSize(340, 300)
     f:SetPoint("CENTER", 0, 140)
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -1498,68 +1509,20 @@ local function infoPanelHeight()
     return h + 8
 end
 
--- Reusable single-select flyout for the preferred-setup pickers.
-local choiceFlyout
+-- The list behind the preferred-setup pickers. The menu is drawn at the interface's own
+-- scale and these windows at theirs, so the button's width is converted.
 local function ShowChoiceFlyout(anchor, choices, current, onPick)
-    if not choiceFlyout then
-        choiceFlyout = CreateFlatFrame(UIParent, C.bg)
-        choiceFlyout:SetFrameStrata("FULLSCREEN_DIALOG")
-        choiceFlyout:SetClampedToScreen(true)
-        choiceFlyout.rows = {}
-        choiceFlyout:Hide()
-        AttachPopupBehaviour(choiceFlyout, true)
+    local items = { { text = "(none)", checked = current == nil or current == "", func = function() onPick(nil) end } }
+    for _, name in ipairs(choices) do
+        items[#items + 1] = { text = name, checked = name == current, func = function() onPick(name) end }
     end
-    local fly = choiceFlyout
-    fly:ClearAllPoints()
-    fly:SetWidth(math.max(anchor:GetWidth(), 150))
-
-    local list = { "(none)" }
-    for _, c in ipairs(choices) do list[#list + 1] = c end
-
-    for i, name in ipairs(list) do
-        local row = fly.rows[i]
-        if not row then
-            row = CreateFrame("Button", nil, fly)
-            row:SetHeight(18)
-            row.bg = row:CreateTexture(nil, "BACKGROUND")
-            row.bg:SetAllPoints(); row.bg:SetTexture(WHITE)
-            row.text = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-            row.text:SetPoint("LEFT", 6, 0); row.text:SetJustifyH("LEFT")
-            row:SetScript("OnEnter", function(s) s.bg:SetVertexColor(unpack(C.accent)); s.bg:SetAlpha(0.35) end)
-            row:SetScript("OnLeave", function(s) s.bg:SetAlpha(1); s.bg:SetVertexColor(0, 0, 0, 0) end)
-            fly.rows[i] = row
-        end
-        local y = -4 - (i - 1) * 18
-        row:SetPoint("TOPLEFT", 4, y); row:SetPoint("TOPRIGHT", -4, y)
-        row.bg:SetAlpha(1); row.bg:SetVertexColor(0, 0, 0, 0)
-        local isCur = (name == current) or (name == "(none)" and (current == nil or current == ""))
-        row.text:SetText((isCur and "|cff59e673" or "|cffe6e6e6") .. name .. "|r")
-        row:SetScript("OnClick", function()
-            fly:Hide()
-            onPick(name ~= "(none)" and name or nil)
-        end)
-        row:Show()
-    end
-    for i = #list + 1, #fly.rows do fly.rows[i]:Hide() end
-    fly:SetHeight(#list * 18 + 8)
-
-    -- Anchored only now: the height comes from the row count, and there is
-    -- nothing to measure against the screen edge before it is known. Drop down
-    -- if there is room, otherwise open upwards - clamping alone would slide the
-    -- list over the button that opened it.
-    local below = (anchor:GetBottom() or 0) - fly:GetHeight()
-    if below < 20 then
-        fly:SetPoint("BOTTOMLEFT", anchor, "TOPLEFT", 0, 2)
-    else
-        fly:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 0, -2)
-    end
-    fly:Show()
+    Kit.Menu.Open(anchor, items, nil, anchor:GetWidth() * anchor:GetEffectiveScale() / UIParent:GetEffectiveScale())
 end
 
 local function BuildInfoUI()
     if RAA.infoFrame then return RAA.infoFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyInfoFrame", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyInfoFrame", displayHost)
     f:SetSize(440, 600)
     f:SetPoint("CENTER")
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -1592,11 +1555,9 @@ local function BuildInfoUI()
     barBg:SetPoint("TOPRIGHT", -16, -86)
     barBg:SetHeight(14)
     barBg:EnableMouse(true)
-    local fill = barBg:CreateTexture(nil, "ARTWORK")
-    fill:SetTexture(WHITE)
+    local fill = CreateFill(barBg, 4)
     fill:SetPoint("TOPLEFT", 2, -2)
     fill:SetPoint("BOTTOMLEFT", 2, 2)
-    fill:SetWidth(1)
     f.rdyBar, f.rdyFill = barBg, fill
 
     barBg:SetScript("OnEnter", function(s)
@@ -1744,7 +1705,7 @@ function RAA:RefreshInfo(info)
         else r, g, b = 1.00, 0.35, 0.35 end
         f.rdyPct:SetText(tostring(score))
         f.rdyPct:SetTextColor(r, g, b)
-        f.rdyFill:SetVertexColor(r, g, b, 0.9)
+        f.rdyFill:SetVertexColor(r, g, b)
         local w = f.rdyBar:GetWidth()
         if not w or w <= 0 then w = f:GetWidth() - 32 end
         f.rdyFill:SetWidth(math.max(1, (w - 4) * frac))
@@ -1922,22 +1883,19 @@ end
 local function BuildScoreBar()
     if RAA.scoreBar then return RAA.scoreBar end
 
-    local f = CreateFrame("Button", "RaidReadyScoreBar", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Button", "RaidReadyScoreBar", displayHost)
     f:SetSize(180, 26)
     local p = (RAA.db and RAA.db.barPos) or {}
     f:SetPoint(p.point or "CENTER", UIParent, p.point or "CENTER", p.x or 0, p.y or -220)
     f:SetClampedToScreen(true)
     f:SetMovable(true)
     f:SetFrameStrata("MEDIUM")
-    Skin(f, C.bg)
+    Skin(f, C.bg, 6)
     f:SetScale((RAA.db and RAA.db.uiScale) or 1)
 
-    local fill = f:CreateTexture(nil, "ARTWORK")
-    fill:SetTexture(WHITE)
+    local fill = CreateFill(f, 4, 0.30)
     fill:SetPoint("TOPLEFT", 2, -2)
     fill:SetPoint("BOTTOMLEFT", 2, 2)
-    fill:SetWidth(1)
-    fill:SetAlpha(0.30)
     f.fill = fill
 
     local icon = f:CreateTexture(nil, "OVERLAY")
@@ -2127,7 +2085,7 @@ end
 local function BuildRCWarning()
     if RAA.rcFrame then return RAA.rcFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyWarningFrame", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyWarningFrame", displayHost)
     f:SetSize(320, 190)
     f:SetPoint("CENTER", 0, 160)
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("DIALOG")
@@ -2135,7 +2093,7 @@ local function BuildRCWarning()
     table.insert(UISpecialFrames, "RaidReadyWarningFrame")
     f:SetScale((RAA.db and RAA.db.uiScale) or 1)
 
-    local header = CreateFlatFrame(f, C.header)
+    local header = CreateHeader(f)
     header:SetPoint("TOPLEFT", 1, -1); header:SetPoint("TOPRIGHT", -1, -1); header:SetHeight(28)
     header:EnableMouse(true); header:RegisterForDrag("LeftButton")
     -- Dragging, and the guarantee that a move ends: from the shared nugsMove.lua,
@@ -2143,12 +2101,11 @@ local function BuildRCWarning()
     -- one more route by which a move could be left running. Read the note at the top
     -- of that file before changing anything here.
     RAA.InstallMove(f, { label = "this window", handle = header, body = true })
-    addAccentBar(header)
     local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     title:SetPoint("LEFT", 12, 0)
     title:SetText("Not raid ready")
     title:SetTextColor(1.0, 0.45, 0.25)
-    local close = CreateFlatButton(header, "x", 22, 18)
+    local close = CreateIconButton(header, "close", 22, 18)
     close:SetPoint("RIGHT", -6, 0); close:SetScript("OnClick", function() f:Hide() end)
 
     local big = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
@@ -2215,7 +2172,7 @@ end
 local function BuildReadinessRoster()
     if RAA.readinessFrame then return RAA.readinessFrame end
 
-    local f = CreateFrame("Frame", "RaidReadyReadinessFrame", displayHost, "BackdropTemplate")
+    local f = CreateFrame("Frame", "RaidReadyReadinessFrame", displayHost)
     f:SetSize(280, 340)
     f:SetPoint("CENTER")
     f:SetMovable(true); f:SetClampedToScreen(true); f:SetFrameStrata("HIGH")
@@ -2224,7 +2181,7 @@ local function BuildReadinessRoster()
     f:SetScale((RAA.db and RAA.db.uiScale) or 1)
     f:SetScript("OnHide", function(s) s.userMoved = nil end)
 
-    local header = CreateFlatFrame(f, C.header)
+    local header = CreateHeader(f)
     header:SetPoint("TOPLEFT", 1, -1); header:SetPoint("TOPRIGHT", -1, -1); header:SetHeight(28)
     header:EnableMouse(true); header:RegisterForDrag("LeftButton")
     -- Dragging, and the guarantee that a move ends: from the shared nugsMove.lua,
@@ -2241,10 +2198,9 @@ local function BuildReadinessRoster()
             self:SetClampedToScreen(true)
         end,
     })
-    addAccentBar(header)
     local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("LEFT", 12, 0); title:SetText("Raid Readiness"); title:SetTextColor(unpack(C.gold))
-    local close = CreateFlatButton(header, "x", 22, 18)
+    title:SetPoint("LEFT", 12, 0); title:SetText("Raid Readiness"); title:SetTextColor(unpack(C.title))
+    local close = CreateIconButton(header, "close", 22, 18)
     close:SetPoint("RIGHT", -6, 0); close:SetScript("OnClick", function() f:Hide() end)
 
     local summary = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -2323,9 +2279,7 @@ local GOLD_BLURB = "RaidReady reads your gold |cffffffffonly|r to factor a repai
 
 local function applyGoldSetting(on)
     if RAA.db then RAA.db.scoreGold = on end
-    if RAA.settingsFrame and RAA.settingsFrame.goldCheck then
-        RAA.settingsFrame.goldCheck:SetChecked(on)
-    end
+    if RAA.settingsFrame then RAA.settingsFrame:Refresh() end
     RAA:RefreshReadiness()
     if RAA.infoFrame then RAA:RefreshInfo() end
 end
@@ -2351,237 +2305,152 @@ function RAA:ShowGoldOptIn()
 end
 
 --------------------------------------------------------------------------------
--- Settings (minimap toggle + UI scale)
+-- Settings window
 --------------------------------------------------------------------------------
+-- "This saved setting", for a row. `after` runs once it is stored.
+local function General(key, row, after)
+    row.get = function() return RAA.db[key] end
+    row.set = function(v)
+        RAA.db[key] = v
+        if after then after(v) end
+    end
+    row.default = function() return RAA.DEFAULTS[key] end
+    return row
+end
+
+local function BarHidden() return not RAA.db.barShown end
+
+local function BuildDisplayPage(win)
+    local page = win:Page({
+        key = "display", label = "Display", icon = "windows",
+        subtitle = "The windows, the readiness bar and the minimap button.",
+    })
+
+    local card = page:Card("Windows")
+    card:Slider(General("uiScale", { label = "Size", min = 0.75, max = 2, step = 0.05, percent = true }, function()
+        -- Docked, this window hangs off one that is about to change size, and would slide
+        -- out from under the mouse. So it lets go and stays where it is.
+        local left, top = win:GetLeft(), win:GetTop()
+        if left and top then
+            win:ClearAllPoints()
+            win:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+            win:SetClampedToScreen(true)
+        end
+        RAA:ApplyScale()
+    end))
+    card:Note("Also sizes the readiness bar. This window follows when reopened.")
+    card:Switch({
+        label = "Minimap button",
+        get = function() return not RAA.db.minimapHidden end,
+        set = function(v)
+            RAA.db.minimapHidden = not v
+            RAA:SetMinimapShown(v)
+        end,
+        default = function() return not RAA.DEFAULTS.minimapHidden end,
+    })
+
+    card = page:Card("Readiness bar")
+    card:Switch(General("barShown", { label = "Show the readiness bar",
+        desc = "Your score out of 1000, on screen while you play." },
+        function(v) RAA:SetScoreBarShown(v) end))
+    card:Switch(General("barLocked", { label = "Lock its position",
+        desc = "Unlocked, drag it anywhere.", grey = BarHidden }))
+end
+
+local function BuildReadinessPage(win)
+    local page = win:Page({
+        key = "readiness", label = "Readiness", icon = "shield",
+        subtitle = "What happens on a ready check, and what your score counts.",
+    })
+
+    local card = page:Card("On a ready check")
+    -- `commit`: saved when the mouse is let go, or when typing is finished, so nothing
+    -- passed on the way there is ever the threshold.
+    card:Slider(General("rcThreshold", { label = "Minimum score", desc = "Out of 1000.",
+        min = 0, max = 1000, step = 1, commit = true,
+        grey = function() return not (RAA.db.rcPopup or RAA.db.rcWhisper) end }))
+    card:Switch(General("rcPopup", { label = "Warn me if I am below it",
+        desc = "A small window lists what is holding you back." }))
+    card:Switch(General("rcWhisper", { label = "Whisper raiders who are below it",
+        desc = "Only while you are the raid leader or an assistant." }))
+
+    card = page:Card("Your score")
+    card:Switch({
+        label = "Count my gold",
+        desc = "A buffer for repairs. The amount is never shared with anyone.",
+        get = function() return RAA.db.scoreGold end,
+        -- Switching it on asks first, and it stays off until they accept.
+        set = function(v)
+            if v then StaticPopup_Show("RAIDREADY_GOLD_CONFIRM") else applyGoldSetting(false) end
+        end,
+    })
+end
+
+-- The family's switches from nugsHide.lua. They hide every RaidReady window and the
+-- readiness bar (the display host), never this one.
+local function BuildHidingPage(win)
+    local page = win:Page({
+        key = "hiding", label = "Hiding", icon = "eye",
+        subtitle = "When the windows and the readiness bar step aside.",
+    })
+    local card = page:Card()
+    for _, opt in ipairs(RAA.HIDE_OPTIONS) do
+        card:Switch({
+            label = opt.label, desc = opt.tip,
+            get = function() return RAA.db.hideWhen[opt.key] end,
+            set = function(v) RAA:SetHideWhen(opt.key, v) end,
+            default = function() return RAA.DEFAULTS.hideWhen[opt.key] end,
+        })
+    end
+    card:Note("Need one anyway? |cff8cd2ff/nrr|r or the minimap button still opens it.")
+end
+
 local function BuildSettings()
     if RAA.settingsFrame then return RAA.settingsFrame end
 
-    local f = CreateFrame("Frame", "RaidReadySettingsFrame", UIParent, "BackdropTemplate")
-    f:SetSize(360, 542)
-    f:SetPoint("CENTER")
-    f:SetMovable(true); f:EnableMouse(true); f:SetClampedToScreen(true)
-    f:SetFrameStrata("DIALOG")
-    Skin(f, C.bg)
-    table.insert(UISpecialFrames, "RaidReadySettingsFrame")
-    f:SetScale((RAA.db and RAA.db.uiScale) or 1)
-    -- Closing forgets a manual drag, so reopening re-docks beside the main window.
-    f:SetScript("OnHide", function(s) s.userMoved = nil end)
-
-    -- header
-    local header = CreateFlatFrame(f, C.header)
-    header:SetPoint("TOPLEFT", 1, -1); header:SetPoint("TOPRIGHT", -1, -1); header:SetHeight(30)
-    header:EnableMouse(true); header:RegisterForDrag("LeftButton")
-    -- Dragging, and the guarantee that a move ends: from the shared nugsMove.lua,
-    -- which asserts that a frame nobody is holding is not moving rather than closing
-    -- one more route by which a move could be left running. Read the note at the top
-    -- of that file before changing anything here.
-    RAA.InstallMove(f, {
-        label = "this window", handle = header, body = true,
-        -- Runs however the move ended, including when the invariant ended it because
-        -- the mouse-up never arrived - so a window moved by hand still counts as
-        -- moved by hand and stops being repositioned for you.
-        onEnd = function(self)
-            self.userMoved = true
-            self:SetClampedToScreen(true)
-        end,
+    local lockBtn
+    -- Kept small: it opens beside another window, and there has to be room for both.
+    local win = Kit.Window({
+        name = "RaidReadySettingsFrame", title = "nugsRaidReady", version = RAA.version,
+        icon = "Interface\\AddOns\\nugsRaidReady\\icon",
+        width = 640, height = 420,
+        refreshed = function() if lockBtn then lockBtn:SetGrey(BarHidden()) end end,
     })
-    addAccentBar(header)
-    local hicon = header:CreateTexture(nil, "OVERLAY")
-    hicon:SetSize(18, 18); hicon:SetPoint("LEFT", 10, 0)
-    hicon:SetTexture("Interface\\AddOns\\nugsRaidReady\\icon"); hicon:SetTexCoord(0, 1, 0, 1)
-    local title = header:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("LEFT", hicon, "RIGHT", 8, 0); title:SetText(TITLE_TEXT); title:SetTextColor(unpack(C.gold))
-    local close = CreateFlatButton(header, "x", 22, 18)
-    close:SetPoint("RIGHT", -6, 0); close:SetScript("OnClick", function() f:Hide() end)
-
-    -- Display section
-    local sec = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    sec:SetPoint("TOPLEFT", 16, -44); sec:SetText("|cff9fd7ffDisplay|r")
-
-    local mm = CreateFlatCheck(f, "Show minimap button")
-    mm:SetPoint("TOPLEFT", 20, -66)
-    mm.onToggle = function(checked)
-        if RAA.db then RAA.db.minimapHidden = not checked end
-        if RAA.SetMinimapShown then RAA:SetMinimapShown(checked) end
-    end
-    f.minimapCheck = mm
-
-    local scaleLbl = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    scaleLbl:SetPoint("TOPLEFT", 20, -96); scaleLbl:SetText("UI Scale (all windows)")
-
-    local sl = CreateFrame("Slider", "RaidReadyScaleSlider", f, "OptionsSliderTemplate")
-    sl:SetPoint("TOPLEFT", 24, -118)
-    sl:SetWidth(266)
-    sl:SetMinMaxValues(0.75, 2.0)
-    sl:SetValueStep(0.05)
-    sl:SetObeyStepOnDrag(true)
-    _G["RaidReadyScaleSliderLow"]:SetText("75%")
-    _G["RaidReadyScaleSliderHigh"]:SetText("200%")
-    sl:SetScript("OnValueChanged", function(_, v)
-        v = math.floor(v * 20 + 0.5) / 20
-        if RAA.db then RAA.db.uiScale = v end
-        _G["RaidReadyScaleSliderText"]:SetText(string.format("%d%%", math.floor(v * 100 + 0.5)))
-        RAA:ApplyScale()
-    end)
-    f.scaleSlider = sl
-
-    -- Readiness bar section
-    local secBar = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    secBar:SetPoint("TOPLEFT", 16, -150)
-    secBar:SetText("|cff9fd7ffReadiness bar|r")
-
-    local barShow = CreateFlatCheck(f, "Show readiness bar")
-    barShow:SetPoint("TOPLEFT", 20, -172)
-    barShow.onToggle = function(checked)
-        if RAA.db then RAA.db.barShown = checked end
-        if RAA.SetScoreBarShown then RAA:SetScoreBarShown(checked) end
-    end
-    f.barShow = barShow
-
-    local barLock = CreateFlatCheck(f, "Lock bar position")
-    barLock:SetPoint("TOPLEFT", 20, -194)
-    barLock.onToggle = function(checked)
-        if RAA.db then RAA.db.barLocked = checked end
-    end
-    f.barLock = barLock
-
-    -- Ready check section
-    local secRC = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    secRC:SetPoint("TOPLEFT", 16, -222)
-    secRC:SetText("|cff9fd7ffReady check|r")
-
-    local rcLbl = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    rcLbl:SetPoint("TOPLEFT", 20, -246)
-    rcLbl:SetText("Minimum score (of 1000)")
-
-    local rcBox = CreateFlatEditBox(f, 60, 20)
-    rcBox:SetPoint("TOPLEFT", 230, -242)
-    rcBox:SetNumeric(true)
-    -- Saved when you are done with it, not on the way: clearing "700" to type something
-    -- else used to leave the threshold at 7.
-    rcBox:SetScript("OnEnterPressed", function(s) s:ClearFocus() end)
-    rcBox:HookScript("OnEditFocusLost", function(s)
-        if not RAA.db then return end
-        local v = tonumber(s:GetText())
-        if v then RAA.db.rcThreshold = math.max(0, math.min(1000, v)) end
-        s:SetText(tostring(RAA.db.rcThreshold or 700))
-    end)
-    f.rcBox = rcBox
-
-    local rcPopup = CreateFlatCheck(f, "Warn me if I'm below it")
-    rcPopup:SetPoint("TOPLEFT", 20, -270)
-    rcPopup.onToggle = function(checked)
-        if RAA.db then RAA.db.rcPopup = checked end
-    end
-    f.rcPopup = rcPopup
-
-    local rcWhisper = CreateFlatCheck(f, "Whisper raiders below it (leader)")
-    rcWhisper:SetPoint("TOPLEFT", 20, -292)
-    rcWhisper.onToggle = function(checked)
-        if RAA.db then RAA.db.rcWhisper = checked end
-    end
-    f.rcWhisper = rcWhisper
-
-    -- Scoring section
-    local secScore = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    secScore:SetPoint("TOPLEFT", 16, -318)
-    secScore:SetText("|cff9fd7ffScoring|r")
-
-    local goldCheck = CreateFlatCheck(f, "Count gold toward readiness")
-    goldCheck:SetPoint("TOPLEFT", 20, -340)
-    goldCheck.onToggle = function(checked)
-        if checked then
-            -- confirm before enabling; revert the tick until they accept
-            goldCheck:SetChecked(false)
-            StaticPopup_Show("RAIDREADY_GOLD_CONFIRM")
-        else
-            applyGoldSetting(false)
-        end
-    end
-    f.goldCheck = goldCheck
-
-    -- Hide section: the family's switches from nugsHide.lua. They hide every
-    -- RaidReady window and the readiness bar (the display host), never this one.
-    local secHide = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    secHide:SetPoint("TOPLEFT", 16, -368)
-    secHide:SetText("|cff9fd7ffHide the windows and bar|r")
-
-    f.hideChecks = {}
-    for i, opt in ipairs(RAA.HIDE_OPTIONS) do
-        local cb = CreateFlatCheck(f, opt.label)
-        cb:SetPoint("TOPLEFT", 20, -390 - (i - 1) * 22)
-        cb.onToggle = function(checked) RAA:SetHideWhen(opt.key, checked) end
-        if opt.tip then
-            -- HookScript: CreateFlatCheck owns OnEnter/OnLeave for its hover border.
-            cb:HookScript("OnEnter", function(s)
-                GameTooltip:SetOwner(s, "ANCHOR_RIGHT")
-                GameTooltip:AddLine(opt.label)
-                GameTooltip:AddLine(opt.tip, 1, 1, 1, true)
-                GameTooltip:Show()
-            end)
-            cb:HookScript("OnLeave", function() GameTooltip:Hide() end)
-        end
-        f.hideChecks[opt.key] = cb
+    win.keepWhole = true
+    -- Docked, it is not clamped to the screen (see placeBeside). Dragged, it is again.
+    local begin = win.nugsBeginMove
+    win.nugsBeginMove = function()
+        win:SetClampedToScreen(true)
+        begin()
     end
 
-    -- divider
-    local div = f:CreateTexture(nil, "ARTWORK")
-    div:SetTexture(WHITE); div:SetVertexColor(1, 1, 1, 0.08)
-    div:SetPoint("TOPLEFT", 14, -462); div:SetPoint("TOPRIGHT", -14, -462); div:SetHeight(1)
+    BuildDisplayPage(win)
+    BuildReadinessPage(win)
+    BuildHidingPage(win)
 
-    -- footer / branding
-    local ver = f:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    ver:SetPoint("TOPLEFT", 16, -478)
-    ver:SetText("nugsRaidReady  |cff9fd7ffv" .. (RAA.version or "?") .. "|r")
+    win:Signature("/nrr")
+    lockBtn = win:FootButton(
+        function() return RAA.db.barLocked and "Unlock the bar" or "Lock the bar" end,
+        function() return RAA.db.barLocked and "lock" or "unlock" end,
+        function()
+            RAA.db.barLocked = not RAA.db.barLocked
+            win:Changed()
+        end)
 
-    local dev = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    dev:SetPoint("TOPLEFT", 16, -498); dev:SetText("Developed by nugs")
-
-    local cr = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    cr:SetPoint("TOPLEFT", 16, -514)
-    cr:SetText("|cff777777(c) 2026 nugs. All Rights Reserved.|r")
-
-    -- Shown only when nugsSuite is absent. _G.nugsSuite is the suite's own handle,
-    -- so this also reads correctly when it is installed but switched off - a
-    -- disabled suite is no more use than a missing one.
-    --
-    -- A note, never a warning, and never a dependency: this addon works perfectly
-    -- well on its own and the suite is only worth having once you run more than one.
-    if not _G.nugsSuite then
-        local suite = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        suite:SetPoint("TOPLEFT", 16, -534)
-        suite:SetText("Part of the |cff8cd2ffnugs suite|r")
-        -- The panel is laid out in absolute offsets from the top with no bottom
-        -- bar, so it has to grow to make room rather than tuck this in underneath.
-        f:SetHeight(562)
-    end
-
-    f:Hide()
-    RAA.settingsFrame = f
-    return f
+    win:Open("display")
+    RAA.settingsFrame = win
+    return win
 end
 
 function RAA:ToggleSettings()
-    local f = BuildSettings()
-    if f:IsShown() then f:Hide(); return end
-    f.minimapCheck:SetChecked(not (RAA.db and RAA.db.minimapHidden))
-    f.barShow:SetChecked(RAA.db and RAA.db.barShown)
-    f.barLock:SetChecked(RAA.db and RAA.db.barLocked)
-    f.rcBox:SetText(tostring((RAA.db and RAA.db.rcThreshold) or 700))
-    f.rcPopup:SetChecked(RAA.db and RAA.db.rcPopup)
-    f.rcWhisper:SetChecked(RAA.db and RAA.db.rcWhisper)
-    f.goldCheck:SetChecked(RAA.db and RAA.db.scoreGold)
-    for key, cb in pairs(f.hideChecks) do
-        cb:SetChecked(RAA.db and RAA.db.hideWhen and RAA.db.hideWhen[key])
-    end
-    local scale = (RAA.db and RAA.db.uiScale) or 1
-    f.scaleSlider:SetValue(scale)
-    _G["RaidReadyScaleSliderText"]:SetText(string.format("%d%%", math.floor(scale * 100 + 0.5)))
-    -- Match the other windows. Applied on open rather than live, so dragging the
-    -- slider inside this window doesn't rescale it out from under the cursor.
-    f:SetScale(scale)
-    f:Show()
-    dockBeside(f, false)
+    local win = BuildSettings()
+    if win:IsShown() then win:Hide(); return end
+    -- Match the other windows. Applied on open rather than live, so dragging the size
+    -- slider doesn't rescale this window out from under the cursor.
+    win:SetScale(self.db.uiScale or 1)
+    win:Show()
+    win:Raise()
+    dockBeside(win, false)
 end
 
 -- Apply the saved UI scale to all RaidReady windows (not the settings panel).

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.37.0
+
+- **A new look.** The settings window has been redrawn from scratch, and the main window, the
+  Character tab and the readiness bar match it.
+- Settings are on three pages: Display, Readiness and Hiding.
+- The minimum score is a slider you can also type into.
+- The settings window no longer slides away from the mouse while you change the size.
+
 ## 0.36.1
 
 - **WoW Forever: the Character tab shows your real spec,** which is the talent tree with the
